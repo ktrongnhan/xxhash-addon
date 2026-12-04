@@ -1,39 +1,67 @@
 /// <reference types="node" />
 
-export interface XXHash {
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
+export type BinaryInput = ArrayBufferView | ArrayBufferLike;
+export type HashInput = BinaryInput | string;
+export type StreamInput = AsyncIterable<HashInput> | Iterable<HashInput>;
+export type Seed32 = number;
+export type Seed64 = bigint | number;
+
+export interface HashFunction<T extends number | bigint = number | bigint> {
+  readonly name: 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128';
+  readonly byteLength: 4 | 8 | 16;
+
+  hash(input: HashInput): T;
+  hashHex(input: HashInput): string;
+  hashBytes(input: HashInput): Buffer;
+  hashInto<B extends Uint8Array>(input: HashInput, out: B, offset?: number): B;
+
+  hashStream(stream: StreamInput): Promise<T>;
+  hashStreamHex(stream: StreamInput): Promise<string>;
+  hashStreamBytes(stream: StreamInput): Promise<Buffer>;
+
+  createHasher(): Hasher<T>;
 }
 
-export class XXHash32 implements XXHash {
-  constructor(seed: Buffer);
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer;
+export interface Hasher<T extends number | bigint = number | bigint> {
+  readonly byteLength: 4 | 8 | 16;
+
+  update(input: HashInput): this;
+  digest(): T;
+  digestHex(): string;
+  digestBytes(): Buffer;
+  digestInto<B extends Uint8Array>(out: B, offset?: number): B;
+
+  reset(): this;
+  clone(): Hasher<T>;
 }
 
-export class XXHash64 implements XXHash {
-  constructor(seed: Buffer);
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer;
+export interface XXH32Algorithm extends HashFunction<number> {
+  readonly name: 'xxh32';
+  readonly byteLength: 4;
+  withSeed(seed: Seed32): HashFunction<number>;
 }
 
-export class XXHash3 implements XXHash {
-  constructor(seed_or_secret: Buffer);
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer;
+export interface XXH64Algorithm extends HashFunction<bigint> {
+  readonly name: 'xxh64';
+  readonly byteLength: 8;
+  withSeed(seed: Seed64): HashFunction<bigint>;
 }
 
-export class XXHash128 implements XXHash {
-  constructor(seed_or_secret: Buffer);
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer;
+export interface XXH3Algorithm extends HashFunction<bigint> {
+  readonly name: 'xxh3';
+  readonly byteLength: 8;
+  withSeed(seed: Seed64): HashFunction<bigint>;
+  withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint>;
 }
+
+export interface XXH128Algorithm extends HashFunction<bigint> {
+  readonly name: 'xxh128';
+  readonly byteLength: 16;
+  withSeed(seed: Seed64): HashFunction<bigint>;
+  withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint>;
+}
+
+export declare const xxh32: XXH32Algorithm;
+export declare const xxh64: XXH64Algorithm;
+export declare const xxh3: XXH3Algorithm;
+export declare const xxh128: XXH128Algorithm;

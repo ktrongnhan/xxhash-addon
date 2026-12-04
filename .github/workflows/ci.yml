@@ -16,12 +16,18 @@ jobs:
           - macos-15-intel
           - windows-latest
         node_version:
+          - 18
           - 20
+          - 22
           - 24
         exclude:
           - os: windows-latest
+            node_version: 18
+          - os: windows-latest
             node_version: 20
         include:
+          - os: windows-2022
+            node_version: 18
           - os: windows-2022
             node_version: 20
     name: Node ${{ matrix.node_version }} on ${{ matrix.os }}
@@ -33,16 +39,28 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node_version }}
-      - run: npm install
+      - run: npm run build
       - run: npm test
-      - name: Package and Install
+      - run: npm run test:scripts
+      - name: Package and Install with --ignore-scripts
         shell: bash
         run: |
+          TARGET=$(node -e "
+            const p = process.platform, a = process.arch;
+            if (p === 'linux') console.log(p + '-' + a + '-gnu');
+            else if (p === 'darwin') console.log(p + '-' + a);
+            else if (p === 'win32') console.log(p + '-' + a + '-msvc');
+          ")
+          mkdir -p "prebuilds/$TARGET"
+          cp build/Release/addon.node "prebuilds/$TARGET/addon.node"
+          node scripts/generate-platform-packages.js --target "$TARGET"
           npm pack
-          mkdir ~/package_install
-          cp xxhash-addon-*.tgz test/consumer/imports.mjs ~/package_install
+          (cd "npm/$TARGET" && npm pack)
+          mkdir -p ~/package_install
+          cp xxhash-addon-*.tgz "npm/$TARGET"/*.tgz test/consumer/imports.mjs ~/package_install/
           cd ~/package_install
-          npm install xxhash-addon-*.tgz
+          npm init -y
+          npm install --ignore-scripts xxhash-addon-*.tgz xxhash-addon-"$TARGET"-*.tgz
           node imports.mjs
 
       - name: Compile and run TypeScript CommonJS and ESM consumers
@@ -84,13 +102,12 @@ jobs:
       - name: Compiler info
         run: clang --version
 
-      - run: npm install --ignore-scripts
       - run: npm run debug:build
 
       - name: Run tests under sanitizers (Linux)
         if: startsWith(matrix.os, 'ubuntu')
-        run: LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node xxhash-addon.test.js
+        run: LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node --expose-gc xxhash-addon.test.js
 
       - name: Run tests under sanitizers (macOS)
         if: startsWith(matrix.os, 'macos')
-        run: DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node xxhash-addon.test.js
+        run: DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node --expose-gc xxhash-addon.test.js

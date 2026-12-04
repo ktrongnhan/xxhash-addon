@@ -1,6 +1,34 @@
-import { XXHash3 } from 'xxhash-addon';
+import { xxh32, xxh64, xxh3, xxh128, type HashFunction, type Hasher } from 'xxhash-addon';
 
-const digest: Buffer = XXHash3.hash(Buffer.alloc(0));
-if (digest.toString('hex') !== '2d06800538d394c2') {
-  throw new Error('Unexpected XXHash3 digest');
+const int32: number = xxh32.hash('hello');
+const int64: bigint = xxh64.hash(Buffer.alloc(0));
+const int3: bigint = xxh3.hash(Buffer.alloc(0));
+const int128: bigint = xxh128.hash(Buffer.alloc(0));
+
+const hex: string = xxh3.hashHex(Buffer.alloc(0));
+const bytes: Buffer = xxh3.hashBytes(Buffer.alloc(0));
+const out: Uint8Array = xxh3.hashInto('hello', new Uint8Array(8));
+const bufOut: Buffer = xxh3.hashInto('hello', Buffer.alloc(16), 4);
+
+const mapped: bigint[] = [Buffer.alloc(0), 'abc'].map(xxh3.hash);
+const etagCb: (payload: string | Buffer) => string = xxh3.hashHex;
+
+const seeded: HashFunction<bigint> = xxh3.withSeed(42n);
+const hasher: Hasher<bigint> = seeded.createHasher().update('a').reset();
+const cloned: Hasher<bigint> = hasher.clone();
+
+if (
+  typeof int32 !== 'number' ||
+  typeof int64 !== 'bigint' ||
+  int3 !== 0x2d06800538d394c2n ||
+  typeof int128 !== 'bigint' ||
+  hex !== '2d06800538d394c2' ||
+  bytes.toString('hex') !== hex ||
+  out.length !== 8 ||
+  bufOut.length !== 16 ||
+  mapped[0] !== int3 ||
+  etagCb('abc') !== xxh3.hashHex('abc') ||
+  cloned.digest() !== seeded.hash(Buffer.alloc(0))
+) {
+  throw new Error('Unexpected v3 TypeScript consumer check result');
 }

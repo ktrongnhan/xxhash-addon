@@ -87,7 +87,7 @@ jobs:
           echo "version=MSVC $vsVersion" >> $env:GITHUB_OUTPUT
 
       - name: Build
-        run: npm install
+        run: npm run build
         env:
           CC: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
           CXX: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}

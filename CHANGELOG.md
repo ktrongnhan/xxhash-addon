@@ -1,4 +1,19 @@
 ## Unreleased
+### Breaking Changes
+- Complete API-first v3 redesign replacing `XXHash32` / `XXHash64` / `XXHash3` / `XXHash128` classes with frozen algorithm namespaces `xxh32`, `xxh64`, `xxh3`, and `xxh128` (`docs/v3-api.md`).
+- Require Node.js `>=18.0.0`.
+- Replace `node-gyp-build` and the `install` lifecycle script with zero-script, platform-scoped `@xxhash-addon/*` `optionalDependencies` and a minimal JS/TypeScript tarball.
+
+### Features
+- Monomorphic one-shot methods on every `HashFunction`: `hash()` (`number`/`bigint`), `hashHex()` (lowercase canonical big-endian hex), `hashBytes()` (`Buffer`), and zero-allocation `hashInto(input, out, offset?)`.
+- Bind-once `withSeed()` and `withSecret(secret, seed?)` factories returning frozen `HashFunction` instances with identical unbound methods (safe for callbacks and `Array.prototype.map`).
+- Accept `Buffer`, `Uint8Array`, any `ArrayBufferView`, `ArrayBuffer`, `SharedArrayBuffer`, and UTF-8 `string` inputs directly.
+- Lightweight reusable streaming `Hasher` (`createHasher()`) with chainable `update()`, non-destructive `digest()`/`digestHex()`/`digestBytes()`/`digestInto()`, `reset()`, and `clone()`.
+- Async stream helpers `hashStream()`, `hashStreamHex()`, and `hashStreamBytes()` supporting Node.js `Readable`, Web `ReadableStream`, and sync/async iterables.
+- Dual CommonJS and ES module exports with bundled `.d.ts` and `.d.mts` TypeScript declarations and `worker_threads` support.
+
+### Performance
+- Pure-C Node-API v8 native layer with `XXH_INLINE_ALL`, runtime x86 SIMD dispatch (`SSE2`/`AVX2`/`AVX-512`), pre-derived 192-byte secrets in `xxh3.withSeed`/`xxh128.withSeed`, single-call `TypedArray` extraction, hybrid short-string stack buffer + `simdutf` `Buffer.from` path, slab-pooled `hashBytes`/`digestBytes`, and stack-staged `XXH32_update` accumulators.
 
 ## v2.1.2
 ### Fixes

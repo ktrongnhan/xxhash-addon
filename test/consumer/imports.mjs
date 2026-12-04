@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import addon, { XXHash32, XXHash64, XXHash3, XXHash128 } from 'xxhash-addon';
+import addon, { xxh32, xxh64, xxh3, xxh128 } from 'xxhash-addon';
 
 const require = createRequire(import.meta.url);
-assert.equal(addon, require('xxhash-addon'));
-assert.deepEqual({ XXHash32, XXHash64, XXHash3, XXHash128 }, addon);
-const { XXHash3: dynamicHash } = await import('xxhash-addon');
-assert.equal(dynamicHash, XXHash3);
-assert.equal(XXHash3.hash(Buffer.alloc(0)).toString('hex'), '2d06800538d394c2');
+const cjs = require('xxhash-addon');
+assert.equal(addon, cjs);
+assert.deepEqual({ xxh32, xxh64, xxh3, xxh128 }, addon);
+const { xxh3: dynamicXXH3 } = await import('xxhash-addon');
+assert.equal(dynamicXXH3, xxh3);
+assert.equal(xxh3.hashHex(Buffer.alloc(0)), '2d06800538d394c2');
+assert.equal(xxh3.hash(Buffer.alloc(0)), 0x2d06800538d394c2n);
+assert.equal(xxh32.hash('hello'), xxh32.createHasher().update('hello').digest());

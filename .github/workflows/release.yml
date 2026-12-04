@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New stable version to prepare and release (e.g. 2.1.1)'
+        description: 'New stable version to prepare and release (e.g. 3.0.0)'
         required: true
         type: string
       dry_run:
@@ -99,33 +99,27 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            target: linux-x64-gnu
             platform: linux
-            arch: x64
-            libc: glibc
           - runner: ubuntu-24.04-arm
+            target: linux-arm64-gnu
             platform: linux
-            arch: arm64
-            libc: glibc
           - runner: macos-latest
+            target: darwin-arm64
             platform: darwin
-            arch: arm64
             macos_target: '11.0'
-            libc: ''
           - runner: macos-15-intel
+            target: darwin-x64
             platform: darwin
-            arch: x64
             macos_target: '10.15'
-            libc: ''
           - runner: windows-latest
+            target: win32-x64-msvc
             platform: win32
-            arch: x64
-            libc: ''
           - runner: windows-11-arm
+            target: win32-arm64-msvc
             platform: win32
-            arch: arm64
-            libc: ''
 
-    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    name: Build ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,7 +134,7 @@ jobs:
           node-version: 24
 
       - name: Build addon
-        run: npm ci
+        run: npm run build
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target || '' }}
 
@@ -158,25 +152,23 @@ jobs:
       - name: Prepare prebuild
         shell: bash
         run: |
-          DIR="prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"
+          DIR="prebuilds/${{ matrix.target }}"
           mkdir -p "$DIR"
-          SUFFIX="${{ matrix.libc != '' && format('.{0}', matrix.libc) || '' }}"
-          cp build/Release/addon.node "${DIR}/addon.napi${SUFFIX}.node"
-          echo "Prebuild: ${DIR}/addon.napi${SUFFIX}.node"
+          cp build/Release/addon.node "${DIR}/addon.node"
           ls -lh "${DIR}/"
 
       - name: Strip binary (Linux)
         if: matrix.platform == 'linux'
-        run: strip "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"/*.node
+        run: strip "prebuilds/${{ matrix.target }}/addon.node"
 
       - name: Strip binary (macOS)
         if: matrix.platform == 'darwin'
-        run: strip -x "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"/*.node
+        run: strip -x "prebuilds/${{ matrix.target }}/addon.node"
 
       - name: Upload prebuild
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-${{ matrix.platform }}-${{ matrix.arch }}
+          name: prebuild-${{ matrix.target }}
           path: prebuilds/
           retention-days: 7
 
@@ -190,11 +182,11 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
-            arch: x64
+            target: linux-x64-musl
           - runner: ubuntu-24.04-arm
-            arch: arm64
+            target: linux-arm64-musl
 
-    name: Build linux-${{ matrix.arch }} musl
+    name: Build ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -208,22 +200,22 @@ jobs:
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
             apk add --no-cache python3 make g++ &&
-            npm ci &&
+            npm run build &&
             npm test &&
-            mkdir -p prebuilds/linux-${{ matrix.arch }} &&
-            cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node &&
-            strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node &&
-            ls -lh prebuilds/linux-${{ matrix.arch }}/
+            mkdir -p prebuilds/${{ matrix.target }} &&
+            cp build/Release/addon.node prebuilds/${{ matrix.target }}/addon.node &&
+            strip prebuilds/${{ matrix.target }}/addon.node &&
+            ls -lh prebuilds/${{ matrix.target }}/
           "
 
       - name: Upload prebuild
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-linux-${{ matrix.arch }}-musl
+          name: prebuild-${{ matrix.target }}
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 4: Verify prebuilds on each platform ────────────────────
+  # ─── Stage 4: Verify platform optionalDependencies packages ────────
   verify:
     needs: [prebuild, prebuild-musl]
     runs-on: ${{ matrix.runner }}
@@ -232,19 +224,19 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-latest
-            platform: linux-x64
+            target: linux-x64-gnu
           - runner: ubuntu-24.04-arm
-            platform: linux-arm64
+            target: linux-arm64-gnu
           - runner: macos-latest
-            platform: darwin-arm64
+            target: darwin-arm64
           - runner: macos-15-intel
-            platform: darwin-x64
+            target: darwin-x64
           - runner: windows-latest
-            platform: win32-x64
+            target: win32-x64-msvc
           - runner: windows-11-arm
-            platform: win32-arm64
+            target: win32-arm64-msvc
 
-    name: Verify ${{ matrix.platform }}
+    name: Verify ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -258,9 +250,6 @@ jobs:
         with:
           node-version: 24
 
-      - name: Install node-gyp-build (runtime dep only, no native build)
-        run: npm ci --ignore-scripts
-
       - name: Download all prebuilds
         uses: actions/download-artifact@v4
         with:
@@ -268,24 +257,25 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: List prebuilds
-        shell: bash
-        run: find prebuilds -type f -exec ls -lh {} \;
-
-      - name: Verify prebuild loads (no compiled build)
+      - name: Generate and verify scoped platform package with --ignore-scripts
         shell: bash
         run: |
-          # Remove any compiled build to force prebuild usage
           rm -rf build
-          node -e "
-            var m = require('./xxhash-addon');
-            var classes = Object.keys(m);
-            console.log('Loaded classes:', classes.join(', '));
-            if (classes.length !== 4) throw new Error('Expected 4 classes, got ' + classes.length);
+          node scripts/generate-platform-packages.js
+          npm pack
+          (cd "npm/${{ matrix.target }}" && npm pack)
+          mkdir -p ~/verify_install
+          cp xxhash-addon-*.tgz "npm/${{ matrix.target }}"/*.tgz test/consumer/imports.mjs xxhash-addon.test.js ~/verify_install/
+          cd ~/verify_install
+          npm init -y
+          npm install --ignore-scripts xxhash-addon-*.tgz xxhash-addon-${{ matrix.target }}-*.tgz
+          node imports.mjs
+          NODE_PATH="$PWD/node_modules" node -e "
+            const fs = require('node:fs');
+            const src = fs.readFileSync('xxhash-addon.test.js', 'utf8').replace(\"require('./index.cjs')\", \"require('xxhash-addon')\");
+            fs.writeFileSync('run.test.js', src);
           "
-
-      - name: Run full test suite with prebuilds
-        run: node xxhash-addon.test.js
+          node run.test.js
 
   # ─── Stage 5: Publish ──────────────────────────────────────────────
   publish:
@@ -310,9 +300,6 @@ jobs:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Install dependencies (no native build)
-        run: npm ci --ignore-scripts
-
       - name: Download all prebuilds
         uses: actions/download-artifact@v4
         with:
@@ -320,33 +307,32 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: List prebuilds
-        run: find prebuilds -type f -exec ls -lh {} \;
-
-      - name: Create and inspect tarball
+      - name: Generate platform packages and pack all tarballs
         run: |
+          node scripts/generate-platform-packages.js
           npm pack
-          echo "=== Package contents ==="
-          tar tzf xxhash-addon-*.tgz
-          echo ""
-          echo "=== Package size ==="
-          ls -lh xxhash-addon-*.tgz
+          echo "=== Main package contents ==="
+          tar tzf "xxhash-addon-$RELEASE_VERSION.tgz"
+          ls -lh "xxhash-addon-$RELEASE_VERSION.tgz"
+          for dir in npm/*; do
+            (cd "$dir" && npm pack)
+            ls -lh "$dir"/*.tgz
+          done
 
       - name: Dry run summary
         if: inputs.dry_run
         run: |
           echo "::notice::DRY RUN -- skipping npm publish and git tag"
-          echo ""
-          echo "Would publish xxhash-addon@$RELEASE_VERSION"
-          echo "Would create tag v$RELEASE_VERSION"
-          echo "Would create GitHub Release v$RELEASE_VERSION"
-          echo ""
-          echo "Re-run this workflow with dry_run=false to publish for real."
+          echo "Would publish 8 @xxhash-addon/* packages + xxhash-addon@$RELEASE_VERSION"
 
-      - name: Publish to npm
+      - name: Publish platform packages and main package to npm
         if: ${{ !inputs.dry_run }}
         run: |
           git diff --exit-code -- package.json package-lock.json CHANGELOG.md
+          for dir in npm/*; do
+            tgz=$(ls "$dir"/*.tgz)
+            npm publish "$tgz" --provenance --access public
+          done
           npm publish "xxhash-addon-$RELEASE_VERSION.tgz" --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -374,22 +360,6 @@ jobs:
             --title "v$RELEASE_VERSION" --verify-tag \
             --notes-file "$RUNNER_TEMP/release-notes.md"
 
-      - name: Verify published package and provenance
+      - name: Verify published packages and provenance
         if: ${{ !inputs.dry_run }}
-        run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const crypto = require('node:crypto');
-          const { name, version } = require('./package.json');
-          const tarball = fs.readFileSync(`${name}-${version}.tgz`);
-          const integrity = 'sha512-' + crypto.createHash('sha512').update(tarball).digest('base64');
-          (async () => {
-            const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/${version}`, { signal: AbortSignal.timeout(30000) });
-            assert.equal(response.status, 200, 'Published version must be readable from npm');
-            const published = await response.json();
-            assert.equal(published.dist.integrity, integrity, 'npm tarball must match the inspected package');
-            assert.equal(published.dist.attestations?.provenance?.predicateType, 'https://slsa.dev/provenance/v1', 'npm provenance must be present');
-            console.log(`Verified ${name}@${version}: tarball integrity and provenance.`);
-          })().catch(error => { console.error(error); process.exitCode = 1; });
-          NODE
+        run: node scripts/verify-release.js . npm/*

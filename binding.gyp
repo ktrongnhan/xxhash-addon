@@ -6,13 +6,12 @@
     ],
     "sources": [
       "src/addon.c",
-      "src/xxhash128_addon.c",
-      "src/xxhash3_addon.c",
-      "src/xxhash64_addon.c",
-      "src/xxhash32_addon.c",
-      "xxHash/xxhash.c"
-    ],
-    # "defines": [ "ENABLE_RUNTIME_TYPE_CHECK" ]
+      "src/input.c",
+      "src/xxh32.c",
+      "src/xxh64.c",
+      "src/xxh3.c",
+      "src/xxh128.c"
+    ]
   },
   "targets": [
     {
@@ -89,7 +88,6 @@
             "msvs_settings": {
               "VCCLCompilerTool": {
                 "Optimization": 2, # /O2, max speed
-                # "CompileAs": 1 # /TC, compile as C
               }
             },
             "xcode_settings": {
@@ -105,4 +103,3 @@
     }
   ]
 }
-

@@ -1,26 +1,25 @@
 'use strict';
-const { XXHash128, XXHash3, XXHash64 } = require('./xxhash-addon');
-const crypto = require('crypto');
-const { performance } = require('perf_hooks');
-const os = require('os');
-const fs = require('fs');
+const { xxh32, xxh64, xxh3, xxh128 } = require('./index.cjs');
+const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
+const os = require('node:os');
+const fs = require('node:fs');
 
 // ── Sanitizer guard ──
 if (process.env.DEBUG === '1') {
   console.error(
     'ERROR: DEBUG=1 — addon may be built with sanitizers (2-5x slower).\n' +
-    'Rebuild without sanitizers first: npm install'
+    'Rebuild without sanitizers first: npm run build'
   );
   process.exit(1);
 }
 
 // ── Configuration ──
-const SIZES = [1024, 4096, 16384, 65536, 262144, 1048576, 16777216];
-const TARGET_MS = 1000;     // target ~1 s per measured run
+const SIZES = [32, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 16777216];
+const TARGET_MS = Number(process.env.BENCHMARK_TARGET_MS) || 1000;
 const WARMUP = 2;
 const RUNS = 5;
 const HEADLINE_CHUNK = 65536;
-const SEED = Buffer.alloc(8, 0);
 const HAS_CRYPTO_HASH = typeof crypto.hash === 'function';
 
 // ── Pre-allocate and fill buffers ──
@@ -46,7 +45,6 @@ function sizeLabel(bytes) {
 
 function round3(n) { return Math.round(n * 1000) / 1000; }
 
-// ── Calibrate: find iteration count targeting ~TARGET_MS ──
 function calibrate(fn) {
   let n = 1;
   for (;;) {
@@ -59,8 +57,6 @@ function calibrate(fn) {
   }
 }
 
-// ── Measure one benchmark ──
-// fn(n) runs n iterations; bytesPerIter = bytes processed per iteration.
 function measure(label, fn, bytesPerIter) {
   process.stdout.write(`${label} ...`);
   const n = calibrate(fn);
@@ -77,20 +73,22 @@ function measure(label, fn, bytesPerIter) {
   const totalBytes = n * bytesPerIter;
   const toGbps = (ms) => round3((totalBytes / (1 << 30)) / (ms / 1000));
   const med = median(times);
+  const nsPerOp = round3((med * 1e6) / n);
 
-  process.stdout.write(` ${toGbps(med)} GB/s\n`);
+  process.stdout.write(` ${toGbps(med)} GB/s (${nsPerOp} ns/op)\n`);
 
   return {
     median_gbps: toGbps(med),
-    min_gbps: toGbps(Math.max(...times)),   // slowest run = lowest throughput
-    max_gbps: toGbps(Math.min(...times)),   // fastest run = highest throughput
+    min_gbps: toGbps(Math.max(...times)),
+    max_gbps: toGbps(Math.min(...times)),
+    median_ns: nsPerOp,
   };
 }
 
 // ── Hasher definitions ──
-const XXHASHERS = [['XXH64', XXHash64], ['XXH3', XXHash3], ['XXH128', XXHash128]];
+const XXHASHERS = [['XXH32', xxh32], ['XXH64', xxh64], ['XXH3', xxh3], ['XXH128', xxh128]];
 const CRYPTO_ALGOS = [['MD5', 'md5'], ['SHA1', 'sha1']];
-const ALL_NAMES = ['XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+const ALL_NAMES = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
 
 // ═══════════════════════════════════════════
 // Part 1: Streaming throughput sweep
@@ -103,8 +101,8 @@ function streamingSweep() {
     const buf = buffers.get(size);
     console.log(`\n${sizeLabel(size)}:`);
 
-    for (const [name, Cls] of XXHASHERS) {
-      const h = new Cls(SEED);
+    for (const [name, algo] of XXHASHERS) {
+      const h = algo.createHasher();
       const r = measure(`  ${name}`, (n) => {
         h.reset();
         for (let i = 0; i < n; i++) h.update(buf);
@@ -137,9 +135,10 @@ function oneshotSweep() {
     const buf = buffers.get(size);
     console.log(`\n${sizeLabel(size)}:`);
 
-    for (const [name, Cls] of XXHASHERS) {
+    for (const [name, algo] of XXHASHERS) {
+      const hashFn = algo.hash;
       const r = measure(`  ${name}`, (n) => {
-        for (let i = 0; i < n; i++) Cls.hash(buf);
+        for (let i = 0; i < n; i++) hashFn(buf);
       }, size);
       results.push({ name, size_bytes: size, ...r });
     }
@@ -164,7 +163,6 @@ function oneshotSweep() {
   return results;
 }
 
-// ── Collect metadata ──
 function collectMetadata() {
   const cpus = os.cpus();
   return {
@@ -188,7 +186,6 @@ function collectMetadata() {
   };
 }
 
-// ── Print summary table ──
 function printSweepTable(title, results) {
   console.log(`\n${title}`);
   const nameW = 8;
@@ -208,11 +205,10 @@ function printSweepTable(title, results) {
   }
 }
 
-// ── Main ──
 function main() {
   const metadata = collectMetadata();
 
-  console.log('=== xxhash-addon Benchmark ===');
+  console.log('=== xxhash-addon v3 Benchmark ===');
   console.log(`Platform: ${metadata.os} ${metadata.arch} | CPU: ${metadata.cpuModel}`);
   console.log(`Node: ${metadata.nodeVersion} | Compiler: ${metadata.compiler}`);
   console.log(`Target: ~${TARGET_MS}ms/run | ${WARMUP} warmup + ${RUNS} measured runs`);
@@ -220,14 +216,12 @@ function main() {
   const streaming = streamingSweep();
   const oneshot = oneshotSweep();
 
-  // Extract headline from streaming at HEADLINE_CHUNK size
   const headline = streaming
     .filter(r => r.size_bytes === HEADLINE_CHUNK)
     .map(({ name, median_gbps, min_gbps, max_gbps }) => ({
       name, chunk_bytes: HEADLINE_CHUNK, median_gbps, min_gbps, max_gbps,
     }));
 
-  // ── Summary tables ──
   printSweepTable('=== Streaming Throughput (GB/s) ===', streaming);
   printSweepTable('=== One-shot Throughput (GB/s) ===', oneshot);
 
@@ -236,7 +230,6 @@ function main() {
     console.log(`  ${r.name.padEnd(8)} ${r.median_gbps.toFixed(2)}`);
   }
 
-  // ── JSON output ──
   const output = { metadata, streaming, oneshot, headline };
   const jsonStr = JSON.stringify(output, null, 2);
 
