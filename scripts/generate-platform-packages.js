@@ -12,7 +12,13 @@ function generatePlatformPackages(options = {}) {
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   const licensePath = path.join(rootDir, 'LICENSE');
-  const hasLicense = fs.existsSync(licensePath);
+  const upstreamLicensePath = path.join(rootDir, 'xxHash', 'LICENSE');
+  if (!fs.existsSync(licensePath)) {
+    throw new Error(`Missing root LICENSE: ${licensePath}`);
+  }
+  if (!fs.existsSync(upstreamLicensePath)) {
+    throw new Error(`Missing upstream xxHash LICENSE: ${upstreamLicensePath}`);
+  }
 
   const selected = targetsFilter
     ? PLATFORMS.filter((p) => targetsFilter.includes(p.target))
@@ -32,16 +38,15 @@ function generatePlatformPackages(options = {}) {
     const pkgDir = path.join(outDir, spec.target);
     fs.mkdirSync(pkgDir, { recursive: true });
     fs.copyFileSync(srcBinary, path.join(pkgDir, 'addon.node'));
-    if (hasLicense) {
-      fs.copyFileSync(licensePath, path.join(pkgDir, 'LICENSE'));
-    }
+    fs.copyFileSync(licensePath, path.join(pkgDir, 'LICENSE'));
+    fs.copyFileSync(upstreamLicensePath, path.join(pkgDir, 'LICENSE-xxHash'));
 
     const manifest = {
       name: spec.name,
       version: rootPkg.version,
       description: `Prebuilt Node-API binary for xxhash-addon (${spec.target})`,
       main: 'addon.node',
-      files: hasLicense ? ['addon.node', 'LICENSE'] : ['addon.node'],
+      files: ['addon.node', 'LICENSE', 'LICENSE-xxHash'],
       os: spec.os,
       cpu: spec.cpu,
       ...(spec.libc ? { libc: spec.libc } : {}),

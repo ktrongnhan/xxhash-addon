@@ -233,16 +233,20 @@ app.register(fastifyEtag, { hashFn: xxh3.hashHex });
 
 ## 6. Migration Guide (v2 → v3)
 
-| v2 (`xxhash-addon@2.x`) | v3 (`xxhash-addon@3.x`) |
+> **Seed `Buffer` conversion:** In v2.x, 4- and 8-byte seed `Buffer`s were decoded in **big-endian** order (`XXH32_hashFromCanonical` / `XXH64_hashFromCanonical`). Convert existing seed buffers with `seedBuf.readUInt32BE(0)` (4-byte) or `seedBuf.readBigUInt64BE(0)` (8-byte).
+
+| v2 (`xxhash-addon@2.1.2`) | v3 (`xxhash-addon@3.x`) |
 |---|---|
 | `XXHash32.hash(buf)` → `Buffer` | `xxh32.hashBytes(buf)` → `Buffer` (or `xxh32.hash(buf)` → `number`) |
-| `XXHash32.hash(buf, 'hex')` → `string` | `xxh32.hashHex(buf)` → `string` |
+| `XXHash32.hash(buf).toString('hex')` → `string` | `xxh32.hashHex(buf)` → `string` |
 | `XXHash64.hash(buf)` → `Buffer` | `xxh64.hashBytes(buf)` → `Buffer` (or `xxh64.hash(buf)` → `bigint`) |
-| `XXHash3.hash(buf, 'hex')` → `string` | `xxh3.hashHex(buf)` → `string` |
+| `XXHash3.hash(buf).toString('hex')` → `string` | `xxh3.hashHex(buf)` → `string` |
 | `XXHash128.hash(buf)` → `Buffer` | `xxh128.hashBytes(buf)` → `Buffer` (or `xxh128.hash(buf)` → `bigint`) |
 | `new XXHash32(Buffer.alloc(4))` | `xxh32.createHasher()` |
-| `new XXHash64(seedBuf)` | `xxh64.withSeed(seed).createHasher()` |
-| `new XXHash3(secretBuf)` | `xxh3.withSecret(secretBuf).createHasher()` |
+| `new XXHash32(seed4Buf)` | `xxh32.withSeed(seed4Buf.readUInt32BE(0)).createHasher()` |
+| `new XXHash64(seed8Buf)` | `xxh64.withSeed(seed8Buf.readBigUInt64BE(0)).createHasher()` |
+| `new XXHash3(seed8Buf)` | `xxh3.withSeed(seed8Buf.readBigUInt64BE(0)).createHasher()` |
+| `new XXHash3(secretBuf)` (`>= 136 B`) | `xxh3.withSecret(secretBuf).createHasher()` |
 | `h.update(buf)` (`void`) | `h.update(buf)` (returns `this`, accepts `string` & `ArrayBufferView`/`ArrayBuffer`) |
 | `h.digest()` → `Buffer` | `h.digestBytes()` → `Buffer` (or `h.digest()` → `number` / `bigint`, `h.digestHex()` → `string`) |
 | `h.reset()` (`void`) | `h.reset()` (returns `this`) |

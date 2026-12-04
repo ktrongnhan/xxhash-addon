@@ -73,7 +73,7 @@ benchmarks.sort((a, b) => {
   return key(a.metadata).localeCompare(key(b.metadata));
 });
 
-const hashColumns = ['XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+const hashColumns = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
 
 // ── Headline table (streaming @ 64 KB chunks) for README ──
 let md = '## Benchmark Results\n\n';

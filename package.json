@@ -19,7 +19,7 @@
   "scripts": {
     "build": "node-gyp rebuild --jobs max",
     "test": "node xxhash-addon.test.js",
-    "test:scripts": "node --test scripts/*.test.js",
+    "test:scripts": "node --test scripts/generate-platform-packages.test.js scripts/prepare-release.test.js scripts/publish-release.test.js scripts/start-release.test.js scripts/verify-release.test.js",
     "benchmark": "node benchmark.js",
     "ci:build": "node-gyp rebuild --verbose --ensure --jobs max",
     "debug:build": "DEBUG=1 node-gyp rebuild --debug --verbose --ensure --jobs max",

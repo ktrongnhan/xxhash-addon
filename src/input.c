@@ -88,28 +88,41 @@ int addon_extract_other_binary(napi_env env, napi_value arg,
       return 1;
    }
 
-   /* Bare SharedArrayBuffer (N-API v8 portable zero-copy wrap via Uint8Array) */
+   /*
+    * Bare SharedArrayBuffer (N-API v8 portable): use the genuine V8 brand-check
+    * getter SharedArrayBuffer.prototype.byteLength so fake objects inheriting
+    * SharedArrayBuffer.prototype are rejected and no user JS executes.
+    */
    if (napi_get_instance_data(env, (void **)&globals) == napi_ok &&
-       globals != NULL && globals->shared_array_buffer_ctor != NULL &&
+       globals != NULL && globals->sab_byte_length_getter != NULL &&
        globals->uint8_array_ctor != NULL) {
-      napi_value sab_ctor = NULL;
-      bool is_sab = false;
-      if (napi_get_reference_value(env, globals->shared_array_buffer_ctor,
-                                   &sab_ctor) == napi_ok &&
-          napi_instanceof(env, arg, sab_ctor, &is_sab) == napi_ok && is_sab) {
-         napi_value u8_ctor = NULL;
-         napi_value view = NULL;
-         napi_typedarray_type ta_type;
-         if (napi_get_reference_value(env, globals->uint8_array_ctor,
-                                      &u8_ctor) == napi_ok &&
-             napi_new_instance(env, u8_ctor, 1, &arg, &view) == napi_ok &&
-             napi_get_typedarray_info(env, view, &ta_type, &byte_len, &data,
-                                      NULL, NULL) == napi_ok) {
-            *out_ptr = byte_len ? data : "";
-            *out_len = byte_len;
-            return 1;
+      napi_value getter = NULL;
+      napi_value ignored_len = NULL;
+      napi_status brand_status;
+      if (napi_get_reference_value(env, globals->sab_byte_length_getter,
+                                   &getter) == napi_ok) {
+         brand_status =
+             napi_call_function(env, arg, getter, 0, NULL, &ignored_len);
+         if (brand_status == napi_ok) {
+            napi_value u8_ctor = NULL;
+            napi_value view = NULL;
+            napi_typedarray_type ta_type;
+            if (napi_get_reference_value(env, globals->uint8_array_ctor,
+                                         &u8_ctor) == napi_ok &&
+                napi_new_instance(env, u8_ctor, 1, &arg, &view) == napi_ok &&
+                napi_get_typedarray_info(env, view, &ta_type, &byte_len, &data,
+                                         NULL, NULL) == napi_ok) {
+               *out_ptr = byte_len ? data : "";
+               *out_len = byte_len;
+               return 1;
+            }
+            return 0;
          }
-         return 0;
+         /* Clear TypeError thrown by the brand check on non-SharedArrayBuffer */
+         if (brand_status == napi_pending_exception) {
+            napi_value exc = NULL;
+            napi_get_and_clear_last_exception(env, &exc);
+         }
       }
    }
 

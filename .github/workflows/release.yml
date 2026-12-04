@@ -268,18 +268,59 @@ jobs:
           cp xxhash-addon-*.tgz "npm/${{ matrix.target }}"/*.tgz test/consumer/imports.mjs xxhash-addon.test.js ~/verify_install/
           cd ~/verify_install
           npm init -y
-          npm install --ignore-scripts xxhash-addon-*.tgz xxhash-addon-${{ matrix.target }}-*.tgz
+          npm install --ignore-scripts ./*.tgz
           node imports.mjs
-          NODE_PATH="$PWD/node_modules" node -e "
-            const fs = require('node:fs');
-            const src = fs.readFileSync('xxhash-addon.test.js', 'utf8').replace(\"require('./index.cjs')\", \"require('xxhash-addon')\");
-            fs.writeFileSync('run.test.js', src);
-          "
-          node run.test.js
+          XXHASH_ADDON_ENTRY=xxhash-addon NODE_PATH="$PWD/node_modules" node xxhash-addon.test.js
 
-  # ─── Stage 5: Publish ──────────────────────────────────────────────
+  verify-musl:
+    needs: [prebuild, prebuild-musl]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: linux-x64-musl
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64-musl
+
+    name: Verify ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-metadata
+
+      - name: Download all prebuilds
+        uses: actions/download-artifact@v4
+        with:
+          path: prebuilds
+          pattern: prebuild-*
+          merge-multiple: true
+
+      - name: Verify scoped musl platform package in Alpine container with --ignore-scripts
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
+            set -e
+            rm -rf build
+            node scripts/generate-platform-packages.js
+            npm pack
+            (cd npm/${{ matrix.target }} && npm pack)
+            mkdir -p /tmp/verify_install
+            cp xxhash-addon-*.tgz npm/${{ matrix.target }}/*.tgz test/consumer/imports.mjs xxhash-addon.test.js /tmp/verify_install/
+            cd /tmp/verify_install
+            npm init -y
+            npm install --ignore-scripts ./*.tgz
+            node imports.mjs
+            XXHASH_ADDON_ENTRY=xxhash-addon NODE_PATH=/tmp/verify_install/node_modules node xxhash-addon.test.js
+          "
+
+  # ─── Stage 5: Publish (resumable, platform packages verified before main) ─
   publish:
-    needs: [prepare, verify]
+    needs: [prepare, verify, verify-musl]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -316,6 +357,8 @@ jobs:
           ls -lh "xxhash-addon-$RELEASE_VERSION.tgz"
           for dir in npm/*; do
             (cd "$dir" && npm pack)
+            echo "=== $dir contents ==="
+            tar tzf "$dir"/*.tgz
             ls -lh "$dir"/*.tgz
           done
 
@@ -323,17 +366,13 @@ jobs:
         if: inputs.dry_run
         run: |
           echo "::notice::DRY RUN -- skipping npm publish and git tag"
-          echo "Would publish 8 @xxhash-addon/* packages + xxhash-addon@$RELEASE_VERSION"
+          echo "Would publish 8 @xxhash-addon/* packages (verified before main) + xxhash-addon@$RELEASE_VERSION"
 
-      - name: Publish platform packages and main package to npm
+      - name: Publish and verify platform packages then main package (resumable)
         if: ${{ !inputs.dry_run }}
         run: |
           git diff --exit-code -- package.json package-lock.json CHANGELOG.md
-          for dir in npm/*; do
-            tgz=$(ls "$dir"/*.tgz)
-            npm publish "$tgz" --provenance --access public
-          done
-          npm publish "xxhash-addon-$RELEASE_VERSION.tgz" --provenance --access public
+          node scripts/publish-release.js npm/* .
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -359,7 +398,3 @@ jobs:
           gh release create "v$RELEASE_VERSION" \
             --title "v$RELEASE_VERSION" --verify-tag \
             --notes-file "$RUNNER_TEMP/release-notes.md"
-
-      - name: Verify published packages and provenance
-        if: ${{ !inputs.dry_run }}
-        run: node scripts/verify-release.js . npm/*

@@ -9,12 +9,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Magic IDs stored as first field of every native Hasher struct for fast unwrap */
+#define ALGO_MAGIC_XXH32 0x58333201u
+#define ALGO_MAGIC_XXH64 0x58363402u
+#define ALGO_MAGIC_XXH3 0x58330003u
+#define ALGO_MAGIC_XXH128 0x58313204u
+
+typedef struct {
+   uint32_t magic;
+} HasherHeader;
+
 /*
  * Global state per Node.js environment (stored via napi_set_instance_data)
  * so the addon is fully safe in worker_threads and multiple environments.
  */
 typedef struct {
-   napi_ref shared_array_buffer_ctor; /* NULL if SharedArrayBuffer is absent */
+   napi_ref sab_byte_length_getter; /* SharedArrayBuffer.prototype.byteLength getter */
    napi_ref uint8_array_ctor;
    napi_ref hasher_ctor_xxh32;
    napi_ref hasher_ctor_xxh64;
@@ -24,12 +34,6 @@ typedef struct {
 } AddonGlobals;
 
 extern const char addon_hex_pairs[513];
-
-/* Unique napi_type_tag values for each Hasher class to prevent cross-class unwrap */
-extern const napi_type_tag XXH32_HASHER_TAG;
-extern const napi_type_tag XXH64_HASHER_TAG;
-extern const napi_type_tag XXH3_HASHER_TAG;
-extern const napi_type_tag XXH128_HASHER_TAG;
 
 /* ── Shared output & validation helpers ── */
 
@@ -119,7 +123,8 @@ static inline int addon_parse_seed64(napi_env env, napi_value val,
 
 /*
  * Validates output Uint8Array and optional offset for hashInto / digestInto.
- * On success writes destination pointer to *out_ptr and returns 1.
+ * Must be called AFTER input extraction so no JS executes between acquiring
+ * out_ptr and memcpy().
  */
 static inline int addon_extract_into_target(napi_env env, napi_value target_val,
                                             int has_offset,
@@ -138,7 +143,6 @@ static inline int addon_extract_into_target(napi_env env, napi_value target_val,
    }
 
    if (out_len == 0) {
-      /* Check if detached so detached ArrayBuffer throws TypeError, not RangeError */
       napi_value backing = NULL;
       bool detached = false;
       if (napi_get_typedarray_info(env, target_val, NULL, NULL, NULL, &backing,
@@ -192,44 +196,54 @@ static inline int addon_extract_into_target(napi_env env, napi_value target_val,
    return 1;
 }
 
-/* Helper to create a native function with optional data + finalizer */
-static inline napi_value addon_create_fn(napi_env env, const char *name,
-                                         napi_callback cb, void *data,
-                                         napi_finalize finalize_cb) {
-   napi_value fn = NULL;
-   if (napi_create_function(env, name, NAPI_AUTO_LENGTH, cb, data, &fn) !=
-       napi_ok) {
-      return NULL;
-   }
-   if (finalize_cb != NULL && data != NULL) {
-      if (napi_add_finalizer(env, fn, data, finalize_cb, NULL, NULL) !=
-          napi_ok) {
-         return NULL;
-      }
-   }
-   return fn;
-}
-
-/* Helper to unwrap a tagged Hasher instance safely */
+/* Fast Hasher unwrap using single napi_unwrap + magic header check (no napi_check_object_type_tag) */
 static inline int addon_unwrap_hasher(napi_env env, napi_value jsthis,
-                                      const napi_type_tag *tag, void **out) {
-   bool match = false;
-   if (napi_check_object_type_tag(env, jsthis, tag, &match) != napi_ok ||
-       !match) {
+                                      uint32_t expected_magic, void **out) {
+   void *ptr = NULL;
+   if (napi_unwrap(env, jsthis, &ptr) != napi_ok || ptr == NULL ||
+       ((const HasherHeader *)ptr)->magic != expected_magic) {
       napi_throw_type_error(env, NULL, "Invalid Hasher receiver");
       return 0;
    }
-   if (napi_unwrap(env, jsthis, out) != napi_ok || *out == NULL) {
-      napi_throw_type_error(env, NULL, "Invalid Hasher receiver");
+   *out = ptr;
+   return 1;
+}
+
+/* Unwrap a native config pointer passed via private napi_external */
+static inline int addon_get_bound_cfg(napi_env env, napi_value ext_val,
+                                      void **out_cfg) {
+   if (napi_get_value_external(env, ext_val, out_cfg) != napi_ok ||
+       *out_cfg == NULL) {
+      napi_throw_type_error(env, NULL, "Invalid bound config");
       return 0;
    }
    return 1;
 }
 
-/* Instantiate a tagged Hasher object using a cached constructor ref */
+/* Shared Hasher constructor, class/namespace registration, and bound-config builder (src/addon.c) */
+napi_value addon_hasher_ctor(napi_env env, napi_callback_info info);
+
 napi_value addon_new_hasher_object(napi_env env, napi_ref ctor_ref,
-                                   void *native_obj, napi_finalize finalizer,
-                                   const napi_type_tag *tag);
+                                   void *native_obj, napi_finalize finalizer);
+
+int addon_register_algorithm(napi_env env, napi_value exports,
+                             const char *algo_name, const char *class_name,
+                             uint32_t byte_length, napi_ref *out_ctor_ref,
+                             napi_callback cb_hash, napi_callback cb_hex,
+                             napi_callback cb_into, napi_callback cb_create,
+                             napi_callback cb_bound_hash,
+                             napi_callback cb_bound_hex,
+                             napi_callback cb_bound_into,
+                             napi_callback cb_bound_create,
+                             napi_callback cb_with_seed,
+                             napi_callback cb_with_secret,
+                             napi_callback cb_update, napi_callback cb_digest,
+                             napi_callback cb_digest_hex,
+                             napi_callback cb_digest_into,
+                             napi_callback cb_reset, napi_callback cb_clone);
+
+napi_value addon_create_bound_cfg(napi_env env, void *cfg, uint32_t *refcount,
+                                  napi_finalize finalizer);
 
 /* Per-algorithm module initializers */
 int init_xxh32(napi_env env, napi_value exports, AddonGlobals *globals);

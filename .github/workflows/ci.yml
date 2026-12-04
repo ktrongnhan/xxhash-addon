@@ -25,11 +25,15 @@ jobs:
             node_version: 18
           - os: windows-latest
             node_version: 20
+          - os: windows-latest
+            node_version: 22
         include:
           - os: windows-2022
             node_version: 18
           - os: windows-2022
             node_version: 20
+          - os: windows-2022
+            node_version: 22
     name: Node ${{ matrix.node_version }} on ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

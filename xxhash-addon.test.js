@@ -2,8 +2,8 @@
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const { Worker } = require('node:worker_threads');
-const path = require('node:path');
-const { xxh32, xxh64, xxh3, xxh128 } = require('./index.cjs');
+const ENTRY = process.env.XXHASH_ADDON_ENTRY || './index.cjs';
+const { xxh32, xxh64, xxh3, xxh128 } = require(ENTRY);
 
 // Upstream xxHash sanity buffer (2243 bytes, exact bytes from xxHash test suite)
 const sanityBuffer = (() => {
@@ -180,13 +180,15 @@ async function runTests() {
     assert.equal(algo.hashHex(new DataView(sab)), expected);
     assert.equal(algo.hashHex(new SharedArrayBuffer(0)), algo.hashHex(Buffer.alloc(0)));
 
-    // Resizable ArrayBuffer
-    const rab = new ArrayBuffer(64, { maxByteLength: 128 });
-    const rabView = new Uint8Array(rab, 8, 24);
-    rabView.set(sanityBuffer.subarray(0, 24));
-    assert.equal(algo.hashHex(rabView), algo.hashHex(sanityBuffer.subarray(0, 24)));
-    rab.resize(8);
-    assert.equal(algo.hashHex(rabView), algo.hashHex(Buffer.alloc(0)));
+    // Resizable ArrayBuffer (Node 20+)
+    if (typeof ArrayBuffer.prototype.resize === 'function') {
+      const rab = new ArrayBuffer(64, { maxByteLength: 128 });
+      const rabView = new Uint8Array(rab, 8, 24);
+      rabView.set(sanityBuffer.subarray(0, 24));
+      assert.equal(algo.hashHex(rabView), algo.hashHex(sanityBuffer.subarray(0, 24)));
+      rab.resize(8);
+      assert.equal(algo.hashHex(rabView), algo.hashHex(Buffer.alloc(0)));
+    }
 
     // Empty inputs across all forms
     const emptyHex = algo.hashHex(Buffer.alloc(0));
@@ -380,14 +382,25 @@ async function runTests() {
   // ── 8. Error contracts ──
   console.log('8. Error contracts');
   for (const algo of ALL_ALGOS) {
-    // Missing / invalid inputs
-    for (const bad of [undefined, null, 123, true, {}, []]) {
+    // Missing / invalid inputs (including fake SharedArrayBuffer.prototype objects)
+    const fakeSab = Object.create(SharedArrayBuffer.prototype);
+    let getterCalled = false;
+    const hostileSab = Object.create(SharedArrayBuffer.prototype, {
+      length: {
+        get() {
+          getterCalled = true;
+          return 8;
+        },
+      },
+    });
+    for (const bad of [undefined, null, 123, true, {}, [], fakeSab, hostileSab]) {
       assert.throws(() => algo.hash(bad), TypeError);
       assert.throws(() => algo.hashHex(bad), TypeError);
       assert.throws(() => algo.hashBytes(bad), TypeError);
       assert.throws(() => algo.hashInto(bad, new Uint8Array(16)), TypeError);
       assert.throws(() => algo.createHasher().update(bad), TypeError);
     }
+    assert.equal(getterCalled, false);
     assert.throws(() => algo.hash(), TypeError);
     assert.throws(() => algo.hashInto('a'), TypeError);
 
@@ -474,7 +487,7 @@ async function runTests() {
 
   // ── 9. worker_threads safety ──
   console.log('9. worker_threads safety');
-  const entryPath = JSON.stringify(path.join(__dirname, 'index.cjs'));
+  const entryPath = JSON.stringify(require.resolve(ENTRY));
   await Promise.all(
     Array.from({ length: 4 }, (_, idx) => new Promise((resolve, reject) => {
       const worker = new Worker(`

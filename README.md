@@ -10,12 +10,12 @@ Overview
 ===========
 `xxhash-addon` is a pure-C Node-API (N-API v8) addon for Node.js (`>=18.0.0`) wrapping upstream [`xxHash`](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, and `XXH128`).
 
-**v3** is a breaking, API-first redesign built for both ergonomics and near-raw-C performance across short keys, strings, and multi-megabyte byte streams. See [docs/v3-api.md](docs/v3-api.md) for the full specification and v2 → v3 migration table.
+**v3** is a breaking, API-first redesign built for both ergonomics and high performance across short keys, strings, and multi-megabyte byte streams. See [docs/v3-api.md](https://github.com/ktrongnhan/xxhash-addon/blob/master/docs/v3-api.md) for the full specification and v2 → v3 migration table.
 
 Why v3?
 ==========
 1. **Clean, monomorphic API:** Frozen namespaces (`xxh32`, `xxh64`, `xxh3`, `xxh128`) with dedicated methods (`hash`, `hashHex`, `hashBytes`, `hashInto`, `hashStream*`, `createHasher`) and bind-once `withSeed()` / `withSecret()`.
-2. **Near-raw-C performance across all sizes:** Numeric defaults (`number`/`bigint`) with zero `Buffer` allocation, zero-copy `TypedArray`/`Buffer` extraction, pre-derived `XXH3` secrets for `withSeed()`, runtime x86 `SSE2`/`AVX2`/`AVX-512` dispatch and ARM64 NEON, plus a hybrid C-stack / `simdutf` UTF-8 string path.
+2. **Low overhead & high throughput:** Numeric defaults (`number`/`bigint`) with zero `Buffer` allocation (~40 ns N-API call floor on 32 B keys, within 1–3% of raw C on ≥64 KB buffers), zero-copy `TypedArray`/`Buffer` extraction, lazily derived `XXH3` secrets for `withSeed()`, runtime x86 `SSE2`/`AVX2`/`AVX-512` dispatch and ARM64 NEON, plus a hybrid C-stack / `simdutf` UTF-8 string path.
 3. **Zero runtime dependencies & zero `install` scripts:** Prebuilt ABI-stable Node-API binaries are distributed via platform-scoped `@xxhash-addon/*` `optionalDependencies` — works out of the box with `npm --ignore-scripts` and pnpm v10+.
 4. **First-class ESM, CommonJS, TypeScript, and `worker_threads` support.**
 
@@ -86,7 +86,7 @@ npm install xxhash-addon
 
 Requires **Node.js `>=18.0.0`**. TypeScript projects using `Buffer` types should install `@types/node` matching their Node.js major version.
 
-Prebuilt ABI-stable Node-API binaries are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required**:
+Prebuilt ABI-stable Node-API binaries are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required** (do not install with `--omit=optional`, as the main package omits source fallback to stay ~10 KB):
 
 | Platform | Architecture | Package |
 |----------|-------------|---------|
@@ -142,7 +142,7 @@ const fileHex = await xxh3.hashStreamHex(fs.createReadStream('README.md'));
 API Reference
 ===========
 
-See [docs/v3-api.md](docs/v3-api.md) for the complete specification, error contracts, and v2 → v3 migration guide.
+See [docs/v3-api.md](https://github.com/ktrongnhan/xxhash-addon/blob/master/docs/v3-api.md) for the complete specification, error contracts, and v2 → v3 migration guide.
 
 ```ts
 export type BinaryInput = ArrayBufferView | ArrayBufferLike;
