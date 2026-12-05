@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New stable version to prepare and release (e.g. 2.1.1)'
+        description: 'New stable version to prepare and release (e.g. 3.0.0)'
         required: true
         type: string
       dry_run:
@@ -49,22 +49,56 @@ jobs:
 
       - name: Prepare and validate version
         id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF" != refs/heads/master ]; then
             echo '::error::Start releases from master.'
             exit 1
           fi
+          CURRENT_VERSION=$(node -p "require('./package.json').version")
           node scripts/prepare-release.js "$RELEASE_VERSION"
-          if git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
-            echo "::error::Tag v$RELEASE_VERSION already exists"
-            exit 1
+          RESUMING_PREPARED=false
+          if [ "$CURRENT_VERSION" = "$RELEASE_VERSION" ]; then
+            RESUMING_PREPARED=true
           fi
-          node <<'NODE'
+
+          # Allow resuming a fresh dispatch when master is already prepared at RELEASE_VERSION,
+          # provided any existing tag points to HEAD and the GitHub Release is not yet complete.
+          if git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
+            if [ "$RESUMING_PREPARED" != "true" ]; then
+              echo "::error::Tag v$RELEASE_VERSION already exists"
+              exit 1
+            fi
+            TAG_SHA=$(git rev-list -n 1 "refs/tags/v$RELEASE_VERSION")
+            HEAD_SHA=$(git rev-parse HEAD)
+            if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Tag v$RELEASE_VERSION points to $TAG_SHA, expected $HEAD_SHA"
+              exit 1
+            fi
+            if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+              echo "::error::Release v$RELEASE_VERSION is already tagged and published on GitHub."
+              exit 1
+            fi
+            echo "Resuming incomplete release: tag v$RELEASE_VERSION matches HEAD, GitHub Release missing."
+          fi
+
+          RELEASE_ALREADY_ON_GH=false
+          if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+            RELEASE_ALREADY_ON_GH=true
+          fi
+          RESUMING_PREPARED="$RESUMING_PREPARED" RELEASE_ALREADY_ON_GH="$RELEASE_ALREADY_ON_GH" node <<'NODE'
           const { name } = require('./package.json');
           (async () => {
             const url = `https://registry.npmjs.org/${encodeURIComponent(name)}/${process.env.RELEASE_VERSION}`;
             const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
-            if (response.status === 200) throw new Error('This version is already published on npm.');
+            if (response.status === 200) {
+              if (process.env.RESUMING_PREPARED === 'true' && process.env.RELEASE_ALREADY_ON_GH !== 'true') {
+                console.log(`Resuming incomplete release: ${name}@${process.env.RELEASE_VERSION} is on npm, GitHub Release not yet created.`);
+                return;
+              }
+              throw new Error('This version is already published on npm.');
+            }
             if (response.status !== 404) throw new Error(`npm registry check failed: HTTP ${response.status}`);
           })().catch(error => { console.error(error); process.exitCode = 1; });
           NODE
@@ -89,7 +123,7 @@ jobs:
             CHANGELOG.md
           retention-days: 7
 
-  # ─── Stage 2: Build prebuilt binaries (native runners) ─────────────
+  # ─── Stage 2: Build prebuilt binaries (native runners: V8 20/22/24/26 + N-API v8) ───
   prebuild:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -99,33 +133,30 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            target: linux-x64-gnu
             platform: linux
-            arch: x64
-            libc: glibc
           - runner: ubuntu-24.04-arm
+            target: linux-arm64-gnu
             platform: linux
-            arch: arm64
-            libc: glibc
           - runner: macos-latest
+            target: darwin-arm64
             platform: darwin
-            arch: arm64
             macos_target: '11.0'
-            libc: ''
           - runner: macos-15-intel
+            target: darwin-x64
             platform: darwin
-            arch: x64
             macos_target: '10.15'
-            libc: ''
           - runner: windows-latest
+            target: win32-x64-msvc
             platform: win32
-            arch: x64
-            libc: ''
           - runner: windows-11-arm
+            target: win32-arm64-msvc
             platform: win32
-            arch: arm64
-            libc: ''
 
-    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
+    name: Build ${{ matrix.target }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target || '' }}
+      USE_CLANG_CL: ${{ matrix.platform == 'win32' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -135,52 +166,116 @@ jobs:
         with:
           name: release-metadata
 
-      - uses: actions/setup-node@v4
+      - name: Ensure ClangCL toolset (Windows)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build & test V8 Fast API (Node 20)
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = "win32" ]; then npm install -g node-gyp@latest; fi
+          npm run build:v8
+          npm run test:v8
+          ABI=$(node -p "process.versions.modules")
+          mkdir -p "prebuilds/${{ matrix.target }}"
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build & test V8 Fast API (Node 22)
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = "win32" ]; then npm install -g node-gyp@latest; fi
+          npm run build:v8
+          npm run test:v8
+          ABI=$(node -p "process.versions.modules")
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: Build addon
-        run: npm ci
-        env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target || '' }}
-
-      - name: Run tests
-        run: npm test
-
-      - name: Audit glibc symbols (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          echo "=== Required GLIBC versions ==="
-          objdump -T build/Release/addon.node | grep GLIBC | sed 's/.*GLIBC_/GLIBC_/' | sort -uV
-          echo ""
-          echo "If you see GLIBC versions above 2.28, investigate -- Node.js 18+ requires glibc 2.28."
-
-      - name: Prepare prebuild
+      - name: Build & test V8 Fast API (Node 24)
         shell: bash
         run: |
-          DIR="prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"
-          mkdir -p "$DIR"
-          SUFFIX="${{ matrix.libc != '' && format('.{0}', matrix.libc) || '' }}"
-          cp build/Release/addon.node "${DIR}/addon.napi${SUFFIX}.node"
-          echo "Prebuild: ${DIR}/addon.napi${SUFFIX}.node"
-          ls -lh "${DIR}/"
+          npm run build:v8
+          npm run test:v8
+          ABI=$(node -p "process.versions.modules")
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
 
-      - name: Strip binary (Linux)
+      - name: Setup Node 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Build & test V8 Fast API (Node 26) + universal N-API v8
+        shell: bash
+        run: |
+          npm run build
+          npm test
+          ABI=$(node -p "process.versions.modules")
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+          cp build/Release/addon-napi.node "prebuilds/${{ matrix.target }}/addon-napi.node"
+          ls -lh "prebuilds/${{ matrix.target }}/"
+
+      - name: Verify ClangCL PlatformToolset in generated vcxproj
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $v8Proj = Get-Content build\addon-v8.vcxproj -Raw
+          $napiProj = Get-Content build\addon-napi.vcxproj -Raw
+          if ($v8Proj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>' -or $napiProj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>') {
+            throw "Expected <PlatformToolset>ClangCL</PlatformToolset> in generated vcxproj files"
+          }
+
+      - name: Audit glibc symbols <= 2.28 (Linux)
         if: matrix.platform == 'linux'
-        run: strip "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"/*.node
+        run: |
+          for bin in prebuilds/${{ matrix.target }}/*.node; do
+            echo "=== Required GLIBC versions for $bin ==="
+            VERS=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV || true)
+            echo "$VERS"
+            BAD=$(echo "$VERS" | awk -F'[_.]' 'NF >= 3 && ($2 > 2 || ($2 == 2 && $3 > 28)) { print }')
+            if [ -n "$BAD" ]; then
+              echo "::error::Binary $bin requires glibc > 2.28: $BAD"
+              exit 1
+            fi
+          done
 
-      - name: Strip binary (macOS)
+      - name: Strip binaries (Linux)
+        if: matrix.platform == 'linux'
+        run: strip prebuilds/${{ matrix.target }}/*.node
+
+      - name: Strip binaries (macOS)
         if: matrix.platform == 'darwin'
-        run: strip -x "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"/*.node
+        run: strip -x prebuilds/${{ matrix.target }}/*.node
 
-      - name: Upload prebuild
+      - name: Upload prebuilds
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-${{ matrix.platform }}-${{ matrix.arch }}
+          name: prebuild-${{ matrix.target }}
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 3: Build musl prebuilds (Alpine containers) ─────────────
+  # ─── Stage 3: Build musl prebuilds (Alpine containers: Node 20/22/24/26) ───
   prebuild-musl:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -190,11 +285,11 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
-            arch: x64
+            target: linux-x64-musl
           - runner: ubuntu-24.04-arm
-            arch: arm64
+            target: linux-arm64-musl
 
-    name: Build linux-${{ matrix.arch }} musl
+    name: Build ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -204,26 +299,40 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Build and test in Alpine container
+      - name: Build and test in Alpine containers (Node 20, 22, 24, 26)
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
-            apk add --no-cache python3 make g++ &&
-            npm ci &&
-            npm test &&
-            mkdir -p prebuilds/linux-${{ matrix.arch }} &&
-            cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node &&
-            strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node &&
-            ls -lh prebuilds/linux-${{ matrix.arch }}/
+          mkdir -p "prebuilds/${{ matrix.target }}"
+          for NODE_MAJOR in 20 22 24; do
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
+              set -e
+              apk add --no-cache python3 make g++
+              npm run build:v8
+              npm run test:v8
+              ABI=\$(node -p 'process.versions.modules')
+              cp build/Release/addon-v8.node prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
+              strip prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
+            "
+          done
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:26-alpine sh -c "
+            set -e
+            apk add --no-cache python3 make g++
+            npm run build
+            npm test
+            ABI=\$(node -p 'process.versions.modules')
+            cp build/Release/addon-v8.node prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
+            cp build/Release/addon-napi.node prebuilds/${{ matrix.target }}/addon-napi.node
+            strip prebuilds/${{ matrix.target }}/*.node
+            ls -lh prebuilds/${{ matrix.target }}/
           "
 
-      - name: Upload prebuild
+      - name: Upload prebuilds
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-linux-${{ matrix.arch }}-musl
+          name: prebuild-${{ matrix.target }}
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 4: Verify prebuilds on each platform ────────────────────
+  # ─── Stage 4: Verify platform optionalDependencies packages (Node 20, 22, 24, 26) ───
   verify:
     needs: [prebuild, prebuild-musl]
     runs-on: ${{ matrix.runner }}
@@ -232,19 +341,19 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-latest
-            platform: linux-x64
+            target: linux-x64-gnu
           - runner: ubuntu-24.04-arm
-            platform: linux-arm64
+            target: linux-arm64-gnu
           - runner: macos-latest
-            platform: darwin-arm64
+            target: darwin-arm64
           - runner: macos-15-intel
-            platform: darwin-x64
+            target: darwin-x64
           - runner: windows-latest
-            platform: win32-x64
+            target: win32-x64-msvc
           - runner: windows-11-arm
-            platform: win32-arm64
+            target: win32-arm64-msvc
 
-    name: Verify ${{ matrix.platform }}
+    name: Verify ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -254,12 +363,76 @@ jobs:
         with:
           name: release-metadata
 
+      - name: Download all prebuilds
+        uses: actions/download-artifact@v4
+        with:
+          path: prebuilds
+          pattern: prebuild-*
+          merge-multiple: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Generate scoped platform packages
+        shell: bash
+        run: |
+          rm -rf build
+          node scripts/generate-platform-packages.js
+
+      - name: Verify packed install (Node 26 — npm, pnpm, Yarn v1, Yarn Berry nm & PnP)
+        shell: bash
+        run: |
+          node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+          node scripts/verify-all-pms.js --target "${{ matrix.target }}"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: Install node-gyp-build (runtime dep only, no native build)
-        run: npm ci --ignore-scripts
+      - name: Verify packed install (Node 24 — npm, pnpm, Yarn v1, Yarn Berry nm & PnP)
+        shell: bash
+        run: |
+          node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+          node scripts/verify-all-pms.js --target "${{ matrix.target }}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify packed install (Node 22 — V8 Fast API + N-API fallback)
+        shell: bash
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Verify packed install (Node 20 — V8 Fast API + N-API fallback)
+        shell: bash
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+
+  verify-musl:
+    needs: [prebuild, prebuild-musl]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: linux-x64-musl
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64-musl
+
+    name: Verify ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-metadata
 
       - name: Download all prebuilds
         uses: actions/download-artifact@v4
@@ -268,28 +441,28 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: List prebuilds
-        shell: bash
-        run: find prebuilds -type f -exec ls -lh {} \;
-
-      - name: Verify prebuild loads (no compiled build)
-        shell: bash
+      - name: Verify scoped musl platform package in Alpine containers (Node 20, 22, 24, 26)
         run: |
-          # Remove any compiled build to force prebuild usage
           rm -rf build
-          node -e "
-            var m = require('./xxhash-addon');
-            var classes = Object.keys(m);
-            console.log('Loaded classes:', classes.join(', '));
-            if (classes.length !== 4) throw new Error('Expected 4 classes, got ' + classes.length);
-          "
+          for NODE_MAJOR in 20 22; do
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
+              set -e
+              node scripts/generate-platform-packages.js
+              node scripts/verify-packed-install.js --target ${{ matrix.target }} --pm npm
+            "
+          done
+          for NODE_MAJOR in 24 26; do
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
+              set -e
+              node scripts/generate-platform-packages.js
+              node scripts/verify-packed-install.js --target ${{ matrix.target }} --pm npm
+              node scripts/verify-all-pms.js --target ${{ matrix.target }}
+            "
+          done
 
-      - name: Run full test suite with prebuilds
-        run: node xxhash-addon.test.js
-
-  # ─── Stage 5: Publish ──────────────────────────────────────────────
+  # ─── Stage 5: Publish (resumable, platform packages verified before main) ─
   publish:
-    needs: [prepare, verify]
+    needs: [prepare, verify, verify-musl]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -310,9 +483,6 @@ jobs:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Install dependencies (no native build)
-        run: npm ci --ignore-scripts
-
       - name: Download all prebuilds
         uses: actions/download-artifact@v4
         with:
@@ -320,76 +490,68 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: List prebuilds
-        run: find prebuilds -type f -exec ls -lh {} \;
-
-      - name: Create and inspect tarball
+      - name: Generate platform packages and pack all tarballs
         run: |
+          node scripts/generate-platform-packages.js
           npm pack
-          echo "=== Package contents ==="
-          tar tzf xxhash-addon-*.tgz
-          echo ""
-          echo "=== Package size ==="
-          ls -lh xxhash-addon-*.tgz
+          echo "=== Main package contents ==="
+          tar tzf "xxhash-addon-$RELEASE_VERSION.tgz"
+          ls -lh "xxhash-addon-$RELEASE_VERSION.tgz"
+          for dir in npm/*; do
+            (cd "$dir" && npm pack)
+            echo "=== $dir contents ==="
+            tar tzf "$dir"/*.tgz
+            ls -lh "$dir"/*.tgz
+          done
 
       - name: Dry run summary
         if: inputs.dry_run
         run: |
           echo "::notice::DRY RUN -- skipping npm publish and git tag"
-          echo ""
-          echo "Would publish xxhash-addon@$RELEASE_VERSION"
-          echo "Would create tag v$RELEASE_VERSION"
-          echo "Would create GitHub Release v$RELEASE_VERSION"
-          echo ""
-          echo "Re-run this workflow with dry_run=false to publish for real."
+          echo "Would publish 8 @xxhash-addon/* packages (verified before main) + xxhash-addon@$RELEASE_VERSION"
 
-      - name: Publish to npm
+      - name: Publish and verify platform packages then main package (resumable)
         if: ${{ !inputs.dry_run }}
         run: |
           git diff --exit-code -- package.json package-lock.json CHANGELOG.md
-          npm publish "xxhash-addon-$RELEASE_VERSION.tgz" --provenance --access public
+          node scripts/publish-release.js npm/* .
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Create git tag
+      - name: Create git tag (idempotent)
         if: ${{ !inputs.dry_run }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$RELEASE_VERSION" -m "Release v$RELEASE_VERSION"
-          git push origin "v$RELEASE_VERSION"
+          TAG="v$RELEASE_VERSION"
+          HEAD_SHA=$(git rev-parse HEAD)
+          REMOTE_TAG_SHA=$(git ls-remote --tags origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | tail -n 1 | awk '{print $1}')
+          if [ -n "$REMOTE_TAG_SHA" ]; then
+            if [ "$REMOTE_TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Remote tag $TAG already exists at $REMOTE_TAG_SHA, expected $HEAD_SHA"
+              exit 1
+            fi
+            echo "Tag $TAG already exists on origin at $HEAD_SHA; skipping tag creation."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -fa "$TAG" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (idempotent)
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const text = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
-          const section = text.split(`## v${process.env.RELEASE_VERSION}\n`)[1].split(/^## /m)[0];
-          fs.writeFileSync(process.env.RUNNER_TEMP + '/release-notes.md', section.trim() + '\n');
-          NODE
-          gh release create "v$RELEASE_VERSION" \
-            --title "v$RELEASE_VERSION" --verify-tag \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
-
-      - name: Verify published package and provenance
-        if: ${{ !inputs.dry_run }}
-        run: |
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const crypto = require('node:crypto');
-          const { name, version } = require('./package.json');
-          const tarball = fs.readFileSync(`${name}-${version}.tgz`);
-          const integrity = 'sha512-' + crypto.createHash('sha512').update(tarball).digest('base64');
-          (async () => {
-            const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/${version}`, { signal: AbortSignal.timeout(30000) });
-            assert.equal(response.status, 200, 'Published version must be readable from npm');
-            const published = await response.json();
-            assert.equal(published.dist.integrity, integrity, 'npm tarball must match the inspected package');
-            assert.equal(published.dist.attestations?.provenance?.predicateType, 'https://slsa.dev/provenance/v1', 'npm provenance must be present');
-            console.log(`Verified ${name}@${version}: tarball integrity and provenance.`);
-          })().catch(error => { console.error(error); process.exitCode = 1; });
-          NODE
+          if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+            echo "GitHub Release v$RELEASE_VERSION already exists; skipping creation."
+          else
+            node <<'NODE'
+            const fs = require('node:fs');
+            const text = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+            const section = text.split(`## v${process.env.RELEASE_VERSION}\n`)[1].split(/^## /m)[0];
+            fs.writeFileSync(process.env.RUNNER_TEMP + '/release-notes.md', section.trim() + '\n');
+            NODE
+            gh release create "v$RELEASE_VERSION" \
+              --title "v$RELEASE_VERSION" --verify-tag \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

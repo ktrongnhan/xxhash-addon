@@ -1,388 +1,711 @@
 'use strict';
-const assert = require('assert');
-const { XXHash32, XXHash64, XXHash3, XXHash128 } = require('./xxhash-addon');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Readable } = require('node:stream');
+const { Worker } = require('node:worker_threads');
 
-const sanityBuffer = Buffer.from([
-  0x00, 0x52, 0x92, 0x9b, 0xb7, 0x32, 0xa3, 0x24,
-  0x2d, 0x00, 0xaf, 0x95, 0x0e, 0xec, 0xb8, 0x93,
-  0xe3, 0xdf, 0xef, 0x93, 0xaa, 0xd6, 0xcd, 0x2a,
-  0x53, 0x8b, 0x5c, 0x3f, 0x54, 0x5a, 0x6f, 0xd5,
-  0x59, 0xc0, 0xff, 0xfc, 0x8f, 0x85, 0xb9, 0x33,
-  0x1d, 0xab, 0x74, 0xf7, 0xb6, 0x05, 0x93, 0x27,
-  0xb0, 0x70, 0x84, 0xb3, 0x67, 0x7c, 0x9f, 0x76,
-  0x48, 0x00, 0x72, 0xed, 0x7b, 0x98, 0x17, 0xe8,
-  0xdd, 0x48, 0x5e, 0x0c, 0x0c, 0xcb, 0xd0, 0x65,
-  0x3f, 0xad, 0xb2, 0x8f, 0x11, 0xb0, 0x6c, 0xe8,
-  0x8d, 0xb0, 0xf1, 0x86, 0x08, 0x61, 0x59, 0x56,
-  0x6c, 0x8e, 0x4e, 0x78, 0x13, 0x63, 0xbd, 0xab,
-  0x9d, 0x32, 0x73, 0x09, 0xea, 0x71, 0x2f, 0xd9,
-  0x7a, 0x9d, 0x55, 0xf0, 0xca, 0x8a, 0xd0, 0xe9,
-  0x5e, 0x1a, 0x36, 0xb3, 0x6b, 0x0f, 0xca, 0x51,
-  0xef, 0x8b, 0xa2, 0xc4, 0x62, 0xed, 0x00, 0x96,
-  0xf3, 0x34, 0x49, 0xeb, 0x0f, 0xd1, 0x3b, 0x92,
-  0xa1, 0xa9, 0x63, 0xdb, 0xaa, 0xed, 0x3d, 0xcf,
-  0xf1, 0x09, 0x42, 0xcd, 0xf9, 0xb3, 0x21, 0xa2,
-  0xeb, 0xf2, 0xc8, 0xf4, 0xe4, 0x2f, 0x48, 0xd1,
-  0x4b, 0x10, 0xf4, 0xc2, 0xef, 0xec, 0xf8, 0x4a,
-  0xb5, 0x38, 0x74, 0xc3, 0xa4, 0xa6, 0x62, 0x0e,
-  0xbf, 0xfd, 0x63, 0x37, 0x41, 0xe3, 0x86, 0x98,
-  0x1a, 0xeb, 0x4c, 0xba, 0x56, 0x03, 0x66, 0x87,
-  0xed, 0x00, 0x45, 0x59, 0xc1, 0x85, 0x44, 0xb6,
-  0xc3, 0x68, 0xf9, 0x41, 0xa9, 0xea, 0xf9, 0x87,
-  0xe0, 0x9f, 0x12, 0xd0, 0xd5, 0x14, 0x54, 0x48,
-  0x5d, 0x44, 0x40, 0x51, 0xe3, 0x38, 0x06, 0x9a,
-  0x4c, 0x3c, 0x0d, 0xef, 0x64, 0x89, 0xf8, 0xa3,
-  0x61, 0xee, 0xe3, 0xc5, 0x1c, 0x93, 0x68, 0xc8,
-  0xe5, 0x97, 0xd7, 0x09, 0x98, 0xff, 0x97, 0xa8,
-  0x4c, 0xea, 0xa4, 0x79, 0xab, 0xcd, 0x2c, 0xc8,
-  0x9f, 0x1b, 0xf2, 0xf1, 0xce, 0xe2, 0x82, 0x50,
-  0x38, 0x82, 0xad, 0x8e, 0x9b, 0xb8, 0xb4, 0x88,
-  0x81, 0x8e, 0xb6, 0x36, 0xd9, 0xa9, 0x65, 0x48,
-  0x74, 0x3c, 0xc9, 0xdb, 0xfc, 0xbb, 0xd8, 0x2a,
-  0x22, 0x9e, 0xb4, 0x24, 0xe2, 0xb2, 0x67, 0xab,
-  0xaa, 0x13, 0xe2, 0x2a, 0x4d, 0xfc, 0x71, 0x1c,
-  0x07, 0x62, 0x91, 0xbd, 0xf8, 0xe2, 0x97, 0x5d,
-  0x0c, 0x84, 0xfd, 0x67, 0x45, 0x67, 0x1b, 0x09,
-  0x9a, 0x4b, 0x20, 0xa2, 0x77, 0x30, 0x95, 0xda,
-  0x28, 0xb1, 0x86, 0x3f, 0x9e, 0xf2, 0xe1, 0xdb,
-  0x10, 0xdf, 0x90, 0xf8, 0x6d, 0x91, 0x2f, 0x06,
-  0x78, 0xb3, 0x48, 0x5b, 0xdf, 0xf6, 0xdb, 0xd8,
-  0x7c, 0xa7, 0xae, 0xa5, 0x89, 0x40, 0x4c, 0x02,
-  0x73, 0x20, 0xf0, 0x9f, 0xdd, 0x63, 0x79, 0x95,
-  0xb1, 0x03, 0xc4, 0x7e, 0x6f, 0x2f, 0xe0, 0x22,
-  0xf6, 0xd4, 0x88, 0xe9, 0x66, 0x6e, 0x9d, 0x35,
-  0x19, 0xbd, 0x41, 0x1b, 0x4f, 0x1a, 0xcf, 0xd5,
-  0x78, 0xb0, 0x00, 0x49, 0xf0, 0x1f, 0x8f, 0x8d,
-  0xf6, 0x14, 0xbc, 0xb5, 0x94, 0x6d, 0xc4, 0x53,
-  0x76, 0xa7, 0xa7, 0x53, 0x91, 0xcf, 0x8d, 0xb6,
-  0x16, 0x6c, 0x39, 0x7e, 0x36, 0x2f, 0x06, 0xf2,
-  0x23, 0x1e, 0x8e, 0x0f, 0xc8, 0x86, 0xf4, 0x76,
-  0x61, 0x8e, 0xf6, 0x64, 0x36, 0xfc, 0x8c, 0x27,
-  0xa1, 0xfa, 0x12, 0xcb, 0xfe, 0xce, 0x58, 0x3f,
-  0x81, 0x67, 0x88, 0x6c, 0x7d, 0xc0, 0x81, 0xe7,
-  0xf8, 0xc0, 0x8e, 0x54, 0x0e, 0xc9, 0xd9, 0x51,
-  0x9d, 0x21, 0x90, 0x35, 0x69, 0x0a, 0x0b, 0xac,
-  0xa1, 0x71, 0x44, 0x4b, 0x9f, 0x45, 0xfe, 0x9d,
-  0x98, 0x1f, 0x1e, 0x1b, 0x77, 0x6c, 0x5d, 0xf1,
-  0xfb, 0x7e, 0x2c, 0x64, 0xfe, 0x6b, 0x57, 0x19,
-  0x68, 0xcd, 0xdd, 0xe4, 0xd0, 0x09, 0x36, 0x1a,
-  0x60, 0x99, 0x62, 0xd7, 0x07, 0xe6, 0x4d, 0x09,
-  0x86, 0xf7, 0x8e, 0x9b, 0x2f, 0x42, 0xd9, 0x83,
-  0xcb, 0xa5, 0xca, 0xad, 0x22, 0x62, 0x75, 0x7f,
-  0x5b, 0x40, 0xef, 0x1a, 0xaf, 0xec, 0x48, 0x75,
-  0x6b, 0x22, 0xb5, 0xc4, 0x05, 0x00, 0x4d, 0x2a,
-  0x09, 0x7d, 0x8b, 0x8d, 0x6e, 0xbb, 0x5c, 0xd4,
-  0xa6, 0xb2, 0xa1, 0x0d, 0x24, 0xac, 0xaf, 0x16,
-  0xf3, 0x7f, 0x6e, 0xba, 0xfd, 0x0d, 0x07, 0x91,
-  0xd2, 0x63, 0xf1, 0xbb, 0x83, 0xde, 0x41, 0x48,
-  0x1b, 0x74, 0x31, 0xe2, 0xf3, 0x3f, 0x19, 0xa7,
-  0x50, 0xf2, 0x4e, 0x5b, 0xae, 0x20, 0x60, 0x93,
-  0xd5, 0x0c, 0x7e, 0xa5, 0x52, 0x77, 0x98, 0xec,
-  0xd5, 0x2c, 0x0d, 0x52, 0xe7, 0x5c, 0xae, 0x04,
-  0x84, 0xef, 0xfb, 0xae, 0xcd, 0xb4, 0x5c, 0xba,
-  0xc8, 0xce, 0x98, 0x2b, 0xd0, 0xa3, 0xa2, 0xe6,
-  0x25, 0x6e, 0xb9, 0xcc, 0x06, 0x6a, 0xb2, 0x7f,
-  0x56, 0x57, 0x8b, 0x4c, 0xaa, 0x09, 0x21, 0x4f,
-  0x4a, 0xc3, 0x90, 0x4b, 0xa9, 0xd0, 0x07, 0x36,
-  0xcf, 0x54, 0x11, 0x9e, 0x27, 0xe3, 0x9f, 0x50,
-  0x3f, 0x58, 0xc2, 0x94, 0xd4, 0x71, 0x88, 0xa7,
-  0x81, 0x4e, 0xd7, 0x8f, 0x1e, 0x5d, 0x21, 0xdd,
-  0xc2, 0x01, 0x6d, 0x5a, 0x1f, 0xd1, 0x94, 0xb6,
-  0x59, 0x88, 0x5e, 0x37, 0x7d, 0x17, 0x6e, 0x8e,
-  0x16, 0x55, 0x10, 0x7c, 0xcf, 0x70, 0xea, 0xe7,
-  0x50, 0x29, 0xa5, 0x42, 0xe0, 0x30, 0x28, 0xa0,
-  0x1e, 0x3d, 0xd5, 0x59, 0xb1, 0x68, 0x73, 0x70,
-  0x22, 0xd3, 0x3d, 0x2a, 0x63, 0x46, 0x13, 0xae,
-  0xdb, 0x1e, 0x35, 0x05, 0x98, 0xa1, 0xdd, 0x56,
-  0xf0, 0xe3, 0xdc, 0x62, 0xb1, 0xcc, 0x25, 0x91,
-  0x22, 0xdb, 0x36, 0xfc, 0x99, 0x8c, 0x81, 0x37,
-  0x76, 0xd6, 0x77, 0xf3, 0xac, 0xf4, 0x4c, 0x16,
-  0xa6, 0x84, 0xff, 0xda, 0x10, 0x82, 0xfc, 0x1f,
-  0x4f, 0x73, 0xe8, 0x7c, 0xf5, 0xa9, 0x68, 0x29,
-  0xb3, 0x7f, 0xa4, 0x7b, 0x1f, 0x2c, 0xa0, 0x10,
-  0xab, 0xa8, 0x5d, 0x82, 0xad, 0xf7, 0x4e, 0xb7,
-  0x13, 0x0c, 0x4d, 0x4e, 0xf5, 0x3f, 0xa3, 0x93,
-  0x88, 0x92, 0xef, 0x42, 0x4c, 0xfc, 0x95, 0xbf,
-  0xd2, 0x76, 0xc2, 0x92, 0x8f, 0x86, 0x90, 0x3b,
-  0x7b, 0x84, 0x5f, 0x7b, 0x57, 0xc9, 0xb9, 0x5a,
-  0xf8, 0x23, 0xb3, 0x26, 0x3d, 0x41, 0x1e, 0xde,
-  0x09, 0x2b, 0xbd, 0xdc, 0x53, 0x13, 0x8b, 0x19,
-  0x9b, 0xa2, 0xf7, 0xf5, 0x8c, 0x31, 0x73, 0x90,
-  0xc5, 0xa1, 0xd3, 0xb9, 0x43, 0x70, 0x6c, 0x76,
-  0x8e, 0xfe, 0x8f, 0xd3, 0x06, 0xf5, 0x9d, 0x84,
-  0xd0, 0x75, 0xda, 0xfd, 0xc0, 0x74, 0xf2, 0x4b,
-  0xb4, 0x2a, 0x77, 0x6f, 0xd4, 0xbe, 0x4a, 0x47,
-  0x26, 0x06, 0xf0, 0x4d, 0x2c, 0x90, 0x1c, 0xde,
-  0x7e, 0x08, 0x38, 0x28, 0x80, 0x16, 0x06, 0x66,
-  0x3b, 0xfc, 0x74, 0xe5, 0x9c, 0x92, 0x6f, 0x26,
-  0xad, 0x0e, 0x25, 0x05, 0x45, 0x1f, 0x42, 0x1f,
-  0xfe, 0xba, 0x7e, 0xf6, 0x13, 0x3b, 0xe5, 0x20,
-  0xac, 0xeb, 0xb0, 0xb2, 0x2a, 0x31, 0x30, 0x1a,
-  0x6c, 0xc0, 0xa6, 0xa2, 0xa5, 0xf2, 0x41, 0x29,
-  0x9e, 0x48, 0x19, 0xe2, 0x25, 0xc4, 0x71, 0x3a,
-  0x79, 0xdd, 0xbe, 0x1f, 0xcf, 0x63, 0x43, 0x55,
-  0x76, 0x13, 0x36, 0xbf, 0x3a, 0x3a, 0x70, 0x02,
-  0x60, 0x00, 0xa7, 0x11, 0x4e, 0x67, 0x5d, 0x36,
-  0x64, 0x0f, 0xf0, 0xdf, 0x89, 0xc0, 0x16, 0xc6,
-  0x57, 0xd4, 0x70, 0x12, 0x96, 0xc9, 0x4f, 0x9b,
-  0xba, 0xac, 0xc7, 0x57, 0x23, 0x85, 0xe1, 0xa0,
-  0x56, 0xf9, 0x51, 0x1a, 0x2b, 0x18, 0xcf, 0xd6,
-  0xa7, 0x73, 0xee, 0x01, 0xde, 0xfd, 0x63, 0xea,
-  0x25, 0xc7, 0xea, 0x54, 0x73, 0xc7, 0x2a, 0x71,
-  0xb3, 0xf6, 0xa5, 0x2b, 0x7a, 0x98, 0x19, 0x25,
-  0x4d, 0x77, 0x95, 0x14, 0x05, 0xcf, 0x9d, 0x42,
-  0xf6, 0x54, 0x4e, 0x4c, 0x77, 0xec, 0x36, 0x48,
-  0xcc, 0x47, 0xac, 0x94, 0x81, 0x0d, 0x10, 0x88,
-  0x50, 0xf7, 0xa2, 0xd8, 0xc1, 0xca, 0x82, 0x7b,
-  0xd7, 0xc4, 0x2d, 0x09, 0x26, 0x27, 0xfb, 0xe6,
-  0x06, 0x5e, 0xe7, 0xc6, 0x1a, 0xd7, 0x0a, 0xa6,
-  0x40, 0x29, 0xc0, 0xe4, 0x21, 0x1a, 0x91, 0xb1,
-  0x9f, 0x4d, 0x00, 0x7e, 0xda, 0xaa, 0xe2, 0x6d,
-  0xa8, 0xf5, 0x13, 0x08, 0xda, 0xec, 0x11, 0x6b,
-  0x33, 0x96, 0xc8, 0x9a, 0x77, 0x50, 0xe3, 0x42,
-  0x62, 0x21, 0xcb, 0x80, 0x39, 0xe5, 0xf2, 0xf2,
-  0x28, 0x20, 0x43, 0x18, 0x16, 0xcf, 0x20, 0xc5,
-  0xc1, 0x65, 0x0b, 0x93, 0x71, 0x1c, 0x52, 0x0b,
-  0x41, 0x98, 0x1e, 0xba, 0x85, 0x07, 0xce, 0x90,
-  0xfb, 0xdc, 0x9b, 0x96, 0x03, 0xc8, 0xcf, 0xbf,
-  0x4c, 0x0d, 0x8f, 0xaa, 0x40, 0xa0, 0x96, 0xcd,
-  0x43, 0xa7, 0xb3, 0xa4, 0x8a, 0xb2, 0x9a, 0x0a,
-  0x5e, 0x81, 0x2d, 0x87, 0xb6, 0x99, 0x0b, 0x05,
-  0x00, 0xe2, 0x73, 0x2b, 0xbe, 0x89, 0x92, 0xd1,
-  0xdf, 0xe5, 0x90, 0xa3, 0x0f, 0x47, 0xd6, 0x96,
-  0x6a, 0xe6, 0x55, 0x8d, 0xb1, 0x96, 0x30, 0xff,
-  0x38, 0x25, 0xf3, 0x57, 0xf7, 0xbd, 0xca, 0xe0,
-  0x2e, 0xc3, 0x6a, 0x4d, 0xf3, 0xea, 0x5f, 0x14,
-  0x75, 0x1d, 0x3f, 0xab, 0xda, 0x08, 0x06, 0x2b,
-  0x59, 0x34, 0xe3, 0x8f, 0xdb, 0x9d, 0xfb, 0xc5,
-  0x18, 0x16, 0x63, 0xf1, 0x74, 0x75, 0xde, 0xbd,
-  0x52, 0x7d, 0x86, 0x7f, 0xfa, 0xf8, 0xa9, 0x76,
-  0xf9, 0xcf, 0x38, 0x3a, 0x7f, 0xb9, 0x8e, 0xc2,
-  0xe7, 0x0d, 0x4e, 0xb2, 0x88, 0xde, 0x12, 0xa3,
-  0xb4, 0x79, 0x07, 0x69, 0x1c, 0xcc, 0xae, 0x0f,
-  0x64, 0x6d, 0x4c, 0x57, 0xae, 0xd9, 0x9d, 0x83,
-  0x5f, 0x10, 0x9a, 0x33, 0xe2, 0x37, 0x03, 0xaa,
-  0xa9, 0xbc, 0x92, 0xe9, 0xe1, 0x1d, 0xfc, 0x64,
-  0x81, 0xb9, 0x26, 0xec, 0xd2, 0xe1, 0x0d, 0x69,
-  0xf6, 0x6b, 0xfe, 0x02, 0x2f, 0xa6, 0x23, 0x13,
-  0x87, 0x86, 0xe4, 0xff, 0x70, 0x2c, 0xe1, 0xc6,
-  0x11, 0x1b, 0x92, 0x81, 0x50, 0x68, 0xef, 0xd9,
-  0x23, 0x94, 0x6d, 0x8b, 0x57, 0xcc, 0x99, 0xf3,
-  0x39, 0x12, 0x9a, 0x7c, 0xf8, 0x72, 0x39, 0x43,
-  0x60, 0xf1, 0x6c, 0x54, 0x89, 0xa4, 0xd8, 0xee,
-  0x7f, 0x9e, 0x19, 0x11, 0xb4, 0x8b, 0x72, 0x75,
-  0xab, 0x00, 0x76, 0xfe, 0xd3, 0x58, 0x99, 0x14,
-  0x39, 0xa3, 0x4c, 0xea, 0x60, 0x6a, 0xff, 0x7e,
-  0xd8, 0x8e, 0xab, 0x3f, 0xc5, 0x4d, 0x0c, 0xb5,
-  0xc7, 0x66, 0x08, 0x3e, 0x6b, 0x39, 0xaf, 0x5b,
-  0x11, 0xe3, 0x4a, 0x10, 0x0b, 0x27, 0x50, 0xcb,
-  0xc0, 0x31, 0xdc, 0xb3, 0x04, 0x7f, 0xc2, 0x31,
-  0x0b, 0x09, 0x92, 0xa4, 0x7e, 0x89, 0xd7, 0xa0,
-  0x98, 0x70, 0xfe, 0xd2, 0x1b, 0x8c, 0x02, 0x7d,
-  0x8c, 0x94, 0x80, 0x34, 0x36, 0x49, 0x07, 0xfb,
-  0x97, 0x3d, 0x36, 0x9c, 0x89, 0xdd, 0xef, 0x55,
-  0x90, 0xd2, 0xe5, 0xc9, 0x07, 0xcb, 0x41, 0xe2,
-  0xf9, 0xe3, 0x6b, 0xc4, 0x34, 0x79, 0x18, 0x0c,
-  0x11, 0x9c, 0x39, 0x73, 0x79, 0x19, 0x23, 0x47,
-  0xbb, 0x30, 0x08, 0x40, 0x65, 0x09, 0xd7, 0xe0,
-  0xce, 0x8c, 0x87, 0x41, 0x87, 0xee, 0x9a, 0x6f,
-  0xed, 0xd1, 0x50, 0xfa, 0xce, 0xb9, 0x3e, 0xbf,
-  0x7f, 0x2d, 0xcf, 0xc6, 0xf1, 0x5a, 0xcf, 0xf6,
-  0x5a, 0x93, 0x0d, 0xef, 0x66, 0x3a, 0xb3, 0xa6,
-  0x85, 0x6c, 0x54, 0xbf, 0x61, 0xaa, 0x38, 0x0c,
-  0xfc, 0x9e, 0x97, 0xa9, 0xae, 0xa8, 0x4d, 0x23,
-  0xa7, 0x32, 0xb6, 0x94, 0x75, 0x9b, 0xdf, 0x8c,
-  0x60, 0x2e, 0x6d, 0x28, 0xe9, 0x18, 0x6e, 0x27,
-  0xe6, 0x1d, 0x35, 0x38, 0x99, 0x6b, 0x86, 0xde,
-  0x70, 0x97, 0x2e, 0x75, 0xce, 0x6a, 0xdd, 0x5e,
-  0x87, 0xf1, 0x84, 0xf6, 0xe0, 0xf4, 0xdf, 0xd6,
-  0x78, 0xa4, 0x33, 0x78, 0xb3, 0xe6, 0x2b, 0x45,
-  0xc5, 0x1e, 0xba, 0xeb, 0xaf, 0x43, 0x4e, 0xd7,
-  0x9e, 0x3a, 0xc2, 0x5e, 0xf4, 0xbb, 0x36, 0x85,
-  0xe2, 0xa0, 0xdd, 0xf3, 0x0e, 0x31, 0x1d, 0x39,
-  0x6e, 0x70, 0xc7, 0xb7, 0xab, 0x84, 0xa9, 0xc4,
-  0x94, 0x10, 0x90, 0xba, 0xdb, 0xdc, 0x35, 0x17,
-  0xa1, 0xe0, 0x39, 0x0e, 0x79, 0x84, 0xd4, 0xd5,
-  0x61, 0x53, 0x6a, 0xf2, 0x72, 0x9d, 0x15, 0x1b,
-  0x09, 0x95, 0xcc, 0x45, 0xa1, 0xb6, 0x0c, 0xf0,
-  0x2c, 0xe3, 0xdd, 0x78, 0x9c, 0xb6, 0x20, 0x55,
-  0x8b, 0x83, 0xc1, 0xc7, 0x8b, 0x8c, 0xef, 0xd3,
-  0x3e, 0x2c, 0xc2, 0x19, 0x62, 0xa3, 0x52, 0x79,
-  0x50, 0xa2, 0xce, 0xfe, 0xa3, 0x75, 0xb4, 0xc8,
-  0x64, 0x62, 0x83, 0x9d, 0x15, 0x3b, 0x55, 0x14,
-  0x16, 0xa1, 0x7d, 0xd0, 0xd5, 0x23, 0xf6, 0xa2,
-  0x9e, 0xa4, 0xa6, 0x59, 0xfd, 0x8b, 0x7a, 0x9a,
-  0x8e, 0x0c, 0x8c, 0x54, 0x58, 0x0e, 0x47, 0x65,
-  0xe0, 0xfc, 0x05, 0x12, 0xae, 0x82, 0xd3, 0x5b,
-  0x74, 0x16, 0x92, 0xf6, 0x92, 0xfd, 0x87, 0x6b,
-  0x6f, 0x54, 0xaa, 0x6f, 0xda, 0x98, 0xf2, 0x1f,
-  0x16, 0x43, 0xbb, 0x17, 0x12, 0x31, 0x27, 0x68,
-  0x7a, 0x44, 0xc3, 0x92, 0xe4, 0xea, 0x9a, 0x5e,
-  0xeb, 0x36, 0x9f, 0x38, 0xb5, 0x03, 0xdb, 0x0b,
-  0xcf, 0x8a, 0xd2, 0x25, 0x60, 0x01, 0x1f, 0x91,
-  0x49, 0x3c, 0x88, 0x1a, 0x5f, 0x05, 0x05, 0x98,
-  0x19, 0xff, 0xfe, 0x56, 0x4c, 0x0a, 0x1c, 0x7a,
-  0x87, 0x3a, 0x49, 0x94, 0xf8, 0x17, 0x45, 0xe4,
-  0xbd, 0x92, 0x79, 0xa5, 0xec, 0x0a, 0x01, 0xcf,
-  0xfd, 0x87, 0x1f, 0x0a, 0x0f, 0xd1, 0x61, 0xdb,
-  0xb0, 0x3a, 0x02, 0x95, 0x3d, 0xa0, 0x66, 0xa2,
-  0x1f, 0x82, 0xd8, 0x3d, 0x3a, 0x7a, 0xcf, 0xd9,
-  0xf3, 0x79, 0x43, 0xaa, 0xb6, 0xe2, 0x7b, 0xab,
-  0xe8, 0x72, 0xf4, 0x74, 0xa9, 0x95, 0x3c, 0x25,
-  0x9a, 0x38, 0xa2, 0x98, 0x94, 0xba, 0x1f, 0x46,
-  0xae, 0xf1, 0x88, 0x8d, 0xb8, 0x9c, 0xa8, 0x4c,
-  0x8c, 0xa0, 0x8b, 0xf6, 0x9c, 0x9c, 0x6a, 0x44,
-  0x50, 0xfc, 0x82, 0x1a, 0x94, 0x80, 0x56, 0xe9,
-  0x7d, 0xa6, 0x13, 0xfb, 0x9d, 0x38, 0xa5, 0x6d,
-  0xd4, 0x2e, 0x74, 0x42, 0x53, 0xf0, 0x76, 0x00,
-  0x40, 0x6f, 0x53, 0x62, 0xba, 0x04, 0x13, 0x89,
-  0xc5, 0xe3, 0xb5, 0x51, 0x2d, 0x06, 0xd7, 0x20,
-  0x37, 0xe0, 0xfb, 0xdc, 0x04, 0x94, 0x41, 0xd1,
-  0x1b, 0x44, 0xb4, 0x95, 0x33, 0x57, 0x60, 0xaa,
-  0xb1, 0xee, 0x55, 0x6e, 0xfb, 0xc8, 0x76, 0xb2,
-  0x54, 0x39, 0x22, 0x61, 0x51, 0xd2, 0x4d, 0xcd,
-  0x74, 0xbc, 0x89, 0xa0, 0x65, 0xa4, 0x95, 0x48,
-  0x89, 0x93, 0x84, 0x15, 0xb7, 0xa2, 0xe4, 0x06,
-  0x71, 0x0f, 0x65, 0x3b, 0x9a, 0xbc, 0x53, 0x38,
-  0xfb, 0x94, 0xb1, 0x6b, 0xcd, 0xa9, 0x6a, 0x7c,
-  0xc8, 0x89, 0x01, 0x14, 0xdf, 0xd6, 0x03, 0xff,
-  0xa5, 0xea, 0x07, 0x1a, 0xbb, 0x8d, 0x72, 0x0c,
-  0x36, 0xf2, 0x05, 0x64, 0xb6, 0xe4, 0xbe, 0x43,
-  0x15, 0xf3, 0x52, 0x85, 0x94, 0xe9, 0x05, 0x1b,
-  0x46, 0xc5, 0x59, 0xa4, 0xc1, 0x3c, 0x02, 0x7c,
-  0x36, 0xd9, 0x5e, 0xff, 0xfe, 0x96, 0xe1, 0x1c,
-  0xaa, 0x56, 0x7a, 0x14, 0xe4, 0x16, 0x6f, 0x3d,
-  0x90, 0x2b, 0xcd, 0x71, 0x57, 0x00, 0x5d, 0x0e,
-  0xed, 0x2e, 0xfd, 0x79, 0x3e, 0x7e, 0x00, 0x8d,
-  0x6c, 0x4d, 0xac, 0x40, 0x58, 0xeb, 0xce, 0x9d,
-  0x35, 0x0a, 0x7f, 0x6f, 0x07, 0xf7, 0xec, 0xbe,
-  0xc4, 0xb4, 0xc7, 0x5d, 0xa6, 0xeb, 0xae, 0x3c,
-  0x22, 0x9d, 0x03, 0x2e, 0xa8, 0xa6, 0x8b, 0xce,
-  0x62, 0xdd, 0x9e, 0x04, 0x5d, 0x9e, 0x16, 0xc8,
-  0x27, 0x0a, 0x1c, 0x2c, 0x3b, 0x48, 0x1c, 0x98,
-  0xf7, 0x61, 0x6e, 0xdd, 0x88, 0x72, 0xa1, 0x72,
-  0x09, 0x5f, 0xa0, 0x12, 0xc9, 0x6b, 0x2c, 0x8d,
-  0x56, 0xf0, 0x0f, 0x6a, 0xdf, 0x51, 0x7c, 0x1b,
-  0x5d, 0x89, 0xe5, 0xf9, 0x25, 0x5e, 0xa7, 0x5b,
-  0x69, 0x8a, 0x56, 0x59, 0xde, 0x7c, 0x4b, 0x37,
-  0x58, 0x60, 0xd2, 0xa3, 0x40, 0x98, 0x99, 0x66,
-  0x1c, 0x6b, 0x50, 0x6a, 0x9e, 0x3f, 0xd0, 0x01,
-  0xc8, 0x1b, 0x62, 0x29, 0x8a, 0xcf, 0x06, 0x5f,
-  0x2b, 0x00, 0x80, 0xe5, 0xcb, 0xa7, 0xcd, 0xdf,
-  0xc6, 0xe6, 0xcb, 0x44, 0xf9, 0xc9, 0x61, 0x0c,
-  0xd3, 0x58, 0x8b, 0xfc, 0x6f, 0xd1, 0xa9, 0x1b,
-  0xc9, 0xb2, 0x0d, 0xad, 0x64, 0x47, 0x03, 0xbc,
-  0xb6, 0xfc, 0x73, 0x8c, 0xbe, 0xc1, 0xd7, 0x60,
-  0x22, 0x27, 0xb6, 0xda, 0x3d, 0xac, 0x95, 0x32,
-  0xf4, 0x52, 0xe4, 0x90, 0xdd, 0x62, 0x24, 0xac,
-  0xa1, 0x1d, 0xe1, 0x7d, 0x69, 0xb8, 0xd1, 0x6a,
-  0xa3, 0x23, 0xd9, 0xcc, 0x8c, 0xab, 0xb4, 0x1d,
-  0x93, 0x5f, 0x21, 0x74, 0xdf, 0xa0, 0x63, 0xc4,
-  0x7b, 0x78, 0x93, 0xd6, 0x55, 0x48, 0xca, 0x72,
-  0xd7, 0x3c, 0x1c, 0xf5, 0x43, 0xe6, 0xd2, 0x2a,
-  0xac, 0x8c, 0xf7, 0x1c, 0x7a, 0xa8, 0xba, 0x9a,
-  0x6b, 0xce, 0x4a, 0xa3, 0x90, 0x85, 0xf5, 0x08,
-  0xd6, 0xe6, 0xa5, 0x37, 0xa1, 0xa6, 0x1d, 0x58,
-  0xaf, 0x07, 0x4d,
-]);
+const ENTRY = process.env.XXHASH_ADDON_ENTRY || './index.cjs';
+const { xxh32, xxh64, xxh3, xxh128 } = require(ENTRY);
 
-const XXH3_SECRET_SIZE_MIN = 136,
-  startByte = 7,
-  endByte = startByte + XXH3_SECRET_SIZE_MIN + 11;
+// Upstream xxHash sanity buffer (2243 bytes, exact bytes from xxHash test suite)
+const sanityBuffer = (() => {
+  const buf = Buffer.alloc(2243);
+  let byteGen = 2654435761n;
+  const PRIME64 = 11400714785074694797n;
+  for (let i = 0; i < buf.length; i++) {
+    buf[i] = Number((byteGen >> 56n) & 0xffn);
+    byteGen = (byteGen * PRIME64) & 0xffffffffffffffffn;
+  }
+  assert.equal(buf[0], 0x00);
+  assert.equal(buf[1], 0x52);
+  assert.equal(buf[2], 0x92);
+  assert.equal(buf[buf.length - 1], 0x4d);
+  return buf;
+})();
 
-const secret = sanityBuffer.slice(startByte, endByte);
+const XXH3_SECRET_SIZE_MIN = 136;
+const secret = sanityBuffer.subarray(7, 7 + XXH3_SECRET_SIZE_MIN + 11);
+const SEED32 = 2654435761;
+const BIG_SEED64 = 11400714785074694797n; // 0x9e3779b185ebca8dn
 
-const seed = 2654435761;
-const buf_seed = Buffer.alloc(4);
-buf_seed.writeUInt32BE(seed);
-// big_seed is simply the UInt64 11400714785074694797
-const big_seed = Buffer.from([0x9e, 0x37, 0x79, 0xb1, 0x85, 0xeb, 0xca, 0x8d]);
+const ALL_ALGOS = [xxh32, xxh64, xxh3, xxh128];
 
-// Helper: hex digest in uppercase
-function hex(buf) { return buf.toString('hex').toUpperCase(); }
+function checkAllRepresentations(hf, input, expectedHexLower) {
+  const hex = hf.hashHex(input);
+  assert.equal(hex, expectedHexLower);
+  assert.equal(hex.length, hf.byteLength * 2);
 
-// ── XXHash32 ──
+  const intVal = hf.hash(input);
+  if (hf.name === 'xxh32') {
+    assert.equal(typeof intVal, 'number');
+    assert.equal(intVal, Number.parseInt(expectedHexLower, 16));
+  } else {
+    assert.equal(typeof intVal, 'bigint');
+    assert.equal(intVal, BigInt('0x' + expectedHexLower));
+  }
 
-console.log('XXHash32 - static one-shot hash');
-assert.strictEqual(hex(XXHash32.hash(sanityBuffer.slice(0, 1))), 'CF65B03E');
-assert.strictEqual(hex(XXHash32.hash(sanityBuffer.slice(0, 222))), '5BD11DBD');
+  const bytes = hf.hashBytes(input);
+  assert.ok(Buffer.isBuffer(bytes));
+  assert.equal(bytes.length, hf.byteLength);
+  assert.equal(bytes.toString('hex'), expectedHexLower);
 
-console.log('XXHash32 - streaming');
-const hasher32Seeded = new XXHash32(buf_seed);
-hasher32Seeded.update(sanityBuffer.slice(0, 1));
-assert.strictEqual(hex(hasher32Seeded.digest()), 'B4545AA4');
-hasher32Seeded.update(sanityBuffer.slice(1, 222));
-assert.strictEqual(hex(hasher32Seeded.digest()), '58803C5F');
+  const slab = Buffer.alloc(hf.byteLength + 19, 0xaa);
+  const ret = hf.hashInto(input, slab, 7);
+  assert.equal(ret, slab);
+  assert.equal(slab.subarray(7, 7 + hf.byteLength).toString('hex'), expectedHexLower);
+  assert.equal(slab[6], 0xaa);
+  assert.equal(slab[7 + hf.byteLength], 0xaa);
 
-hasher32Seeded.reset();
-hasher32Seeded.update(sanityBuffer.slice(0, 1));
-hasher32Seeded.update(Buffer.alloc(0)); // empty buffer should not update state
-assert.strictEqual(hex(hasher32Seeded.digest()), 'B4545AA4');
+  // Also test on-heap small Uint8Array output (<= 64B, exercises V8 backing materialization)
+  const smallU8 = new Uint8Array(hf.byteLength);
+  assert.equal(hf.hashInto(input, smallU8), smallU8);
+  assert.equal(Buffer.from(smallU8).toString('hex'), expectedHexLower);
 
-// ── XXHash64 ──
+  const hasher = hf.createHasher();
+  assert.equal(hasher.update(input), hasher);
+  assert.equal(hasher.digest(), intVal);
+  assert.equal(hasher.digestHex(), expectedHexLower);
+  assert.deepEqual(hasher.digestBytes(), bytes);
+  const slab2 = new Uint8Array(hf.byteLength + 5);
+  assert.equal(hasher.digestInto(slab2, 3), slab2);
+  assert.equal(Buffer.from(slab2.subarray(3, 3 + hf.byteLength)).toString('hex'), expectedHexLower);
+}
 
-console.log('XXHash64 - static one-shot hash');
-assert.strictEqual(hex(XXHash64.hash(sanityBuffer.slice(0, 1))), 'E934A84ADB052768');
-assert.strictEqual(hex(XXHash64.hash(sanityBuffer.slice(0, 222))), 'B641AE8CB691C174');
+async function runTests() {
+  const entryDir = path.dirname(require.resolve(ENTRY));
+  const loadBinding = require(path.join(entryDir, 'lib', 'load-binding.cjs'));
+  const rawBinding = loadBinding();
+  console.log(`Testing xxhash-addon [engine=${rawBinding.engine}, node=${process.version}]`);
 
-console.log('XXHash64 - streaming');
-const hasher64Seeded = new XXHash64(buf_seed);
-hasher64Seeded.update(sanityBuffer.slice(0, 1));
-assert.strictEqual(hex(hasher64Seeded.digest()), '5014607643A9B4C3');
-hasher64Seeded.update(sanityBuffer.slice(1, 222));
-assert.strictEqual(hex(hasher64Seeded.digest()), '20CB8AB7AE10C14A');
+  // ── 1. Official upstream sanity vectors ──
+  console.log('1. Official xxHash sanity vectors');
 
-hasher64Seeded.reset();
-hasher64Seeded.update(sanityBuffer.slice(0, 1));
-hasher64Seeded.update(Buffer.alloc(0));
-assert.strictEqual(hex(hasher64Seeded.digest()), '5014607643A9B4C3');
+  // XXH32
+  checkAllRepresentations(xxh32, sanityBuffer.subarray(0, 1), 'cf65b03e');
+  checkAllRepresentations(xxh32, sanityBuffer.subarray(0, 222), '5bd11dbd');
+  const xxh32Seeded = xxh32.withSeed(SEED32);
+  checkAllRepresentations(xxh32Seeded, sanityBuffer.subarray(0, 1), 'b4545aa4');
+  checkAllRepresentations(xxh32Seeded, sanityBuffer.subarray(0, 222), '58803c5f');
 
-// ── XXHash3 ──
+  // XXH64
+  checkAllRepresentations(xxh64, sanityBuffer.subarray(0, 1), 'e934a84adb052768');
+  checkAllRepresentations(xxh64, sanityBuffer.subarray(0, 222), 'b641ae8cb691c174');
+  const xxh64Seeded = xxh64.withSeed(SEED32);
+  checkAllRepresentations(xxh64Seeded, sanityBuffer.subarray(0, 1), '5014607643a9b4c3');
+  checkAllRepresentations(xxh64Seeded, sanityBuffer.subarray(0, 222), '20cb8ab7ae10c14a');
 
-console.log('XXHash3 - static one-shot hash');
-assert.strictEqual(hex(XXHash3.hash(sanityBuffer.slice(0, 1))), 'C44BDFF4074EECDB');
-assert.strictEqual(hex(XXHash3.hash(sanityBuffer.slice(0, 2240))), '6E73A90539CF2948');
+  // XXH3
+  checkAllRepresentations(xxh3, Buffer.alloc(0), '2d06800538d394c2');
+  checkAllRepresentations(xxh3, Buffer.from([0, 0x13]), '00e92db1dce7a727');
+  checkAllRepresentations(xxh3, sanityBuffer.subarray(0, 1), 'c44bdff4074eecdb');
+  checkAllRepresentations(xxh3, sanityBuffer.subarray(0, 2240), '6e73a90539cf2948');
 
-console.log('XXHash3 - streaming with seed');
-const hasher3Seeded = new XXHash3(big_seed);
-hasher3Seeded.update(sanityBuffer.slice(0, 1));
-assert.strictEqual(hex(hasher3Seeded.digest()), '032BE332DD766EF8');
-hasher3Seeded.update(sanityBuffer.slice(1, 2240));
-assert.strictEqual(hex(hasher3Seeded.digest()), '757BA8487D1B5247');
+  const xxh3Seeded = xxh3.withSeed(BIG_SEED64);
+  checkAllRepresentations(xxh3Seeded, sanityBuffer.subarray(0, 1), '032be332dd766ef8');
+  checkAllRepresentations(xxh3Seeded, sanityBuffer.subarray(0, 2240), '757ba8487d1b5247');
+  // Seed 0 via withSeed must match default across both <= 240B and > 240B
+  const xxh3Seed0 = xxh3.withSeed(0);
+  assert.equal('withSeed' in xxh3Seed0, false);
+  assert.equal('withSecret' in xxh3Seed0, false);
+  assert.equal('withSecretAndSeed' in xxh3Seed0, false);
+  assert.equal(xxh3Seed0.hashHex(sanityBuffer.subarray(0, 32)), xxh3.hashHex(sanityBuffer.subarray(0, 32)));
+  assert.equal(xxh3Seed0.hashHex(sanityBuffer.subarray(0, 2240)), xxh3.hashHex(sanityBuffer.subarray(0, 2240)));
 
-hasher3Seeded.reset();
-hasher3Seeded.update(sanityBuffer.slice(0, 1));
-hasher3Seeded.update(Buffer.alloc(0));
-assert.strictEqual(hex(hasher3Seeded.digest()), '032BE332DD766EF8');
+  const xxh3Secret = xxh3.withSecret(secret);
+  checkAllRepresentations(xxh3Secret, sanityBuffer.subarray(0, 1), '8a52451418b2da4d');
+  checkAllRepresentations(xxh3Secret, sanityBuffer.subarray(0, 2048), 'd32e975821d6519f');
 
-console.log('XXHash3 - streaming with secret');
-const hasher3Secret = new XXHash3(secret);
-hasher3Secret.update(sanityBuffer.slice(0, 1));
-assert.strictEqual(hex(hasher3Secret.digest()), '8A52451418B2DA4D');
-hasher3Secret.update(sanityBuffer.slice(1, 2048));
-assert.strictEqual(hex(hasher3Secret.digest()), 'D32E975821D6519F');
+  // XXH128
+  checkAllRepresentations(xxh128, sanityBuffer.subarray(0, 1), 'a6cd5e9392000f6ac44bdff4074eecdb');
+  checkAllRepresentations(xxh128, sanityBuffer.subarray(0, 2240), 'ccb134fbfa7ce49d6e73a90539cf2948');
+  const xxh128Seeded = xxh128.withSeed(SEED32);
+  checkAllRepresentations(xxh128Seeded, sanityBuffer.subarray(0, 1), '89b99554ba22467cb53d5557e7f76f8d');
+  checkAllRepresentations(xxh128Seeded, sanityBuffer.subarray(0, 2240), '50a1fe17b338995fed385111126fba6f');
 
-hasher3Secret.reset();
-hasher3Secret.update(sanityBuffer.slice(0, 1));
-hasher3Secret.update(Buffer.alloc(0));
-assert.strictEqual(hex(hasher3Secret.digest()), '8A52451418B2DA4D');
+  // Exercise every entry in the 512-byte hex LUT
+  for (let i = 0; i < 256; i++) {
+    const input = Buffer.from([i]);
+    assert.equal(xxh128.hashHex(input), xxh128.hashBytes(input).toString('hex'));
+  }
 
-// ── XXHash128 ──
+  // ── 2. withSecret(secret) & withSecretAndSeed(secret, seed) contract & secret immutability ──
+  console.log('2. withSecret, withSecretAndSeed & secret isolation');
+  for (const algo of [xxh3, xxh128]) {
+    const mutableSecret = Buffer.from(secret);
+    const withSecOnly = algo.withSecret(mutableSecret);
+    // Extra arguments to withSecret() are strictly ignored (1-arg contract)
+    const withSecExtraIgnored = algo.withSecret(mutableSecret, BIG_SEED64);
+    const withSecAndSeed = algo.withSecretAndSeed(mutableSecret, BIG_SEED64);
+    const withSeedOnly = algo.withSeed(BIG_SEED64);
 
-console.log('XXHash128 - static one-shot hash');
-assert.strictEqual(hex(XXHash128.hash(sanityBuffer.slice(0, 1))), 'A6CD5E9392000F6AC44BDFF4074EECDB');
-assert.strictEqual(hex(XXHash128.hash(sanityBuffer.slice(0, 2240))), 'CCB134FBFA7CE49D6E73A90539CF2948');
+    const expectedSecOnly = withSecOnly.hashHex(sanityBuffer.subarray(0, 2048));
+    const expectedSecShort = withSecOnly.hashHex(sanityBuffer.subarray(0, 32));
+    const expectedShort = withSeedOnly.hashHex(sanityBuffer.subarray(0, 240));
+    const expectedLong = withSecOnly.hashHex(sanityBuffer.subarray(0, 241));
 
-console.log('XXHash128 - streaming with seed');
-const hasher128Seeded = new XXHash128(buf_seed);
-hasher128Seeded.update(sanityBuffer.slice(0, 1));
-assert.strictEqual(hex(hasher128Seeded.digest()), '89B99554BA22467CB53D5557E7F76F8D');
-hasher128Seeded.update(sanityBuffer.slice(1, 2240));
-assert.strictEqual(hex(hasher128Seeded.digest()), '50A1FE17B338995FED385111126FBA6F');
+    // Mutate caller's secret buffer after creation — must NOT affect bound hashers!
+    mutableSecret.fill(0xff);
 
-hasher128Seeded.reset();
-hasher128Seeded.update(sanityBuffer.slice(0, 1));
-hasher128Seeded.update(Buffer.alloc(0));
-assert.strictEqual(hex(hasher128Seeded.digest()), '89B99554BA22467CB53D5557E7F76F8D');
+    assert.equal(withSecOnly.hashHex(sanityBuffer.subarray(0, 2048)), expectedSecOnly);
+    assert.equal(withSecExtraIgnored.hashHex(sanityBuffer.subarray(0, 32)), expectedSecShort);
+    assert.equal(withSecExtraIgnored.hashHex(sanityBuffer.subarray(0, 2048)), expectedSecOnly);
+    // withSecretAndSeed: <= 240B matches withSeed(seed), > 240B matches withSecret(secret)
+    assert.equal(withSecAndSeed.hashHex(sanityBuffer.subarray(0, 240)), expectedShort);
+    assert.equal(withSecAndSeed.hashHex(sanityBuffer.subarray(0, 241)), expectedLong);
+    // Streaming matches one-shot across 240B boundary
+    for (const len of [0, 1, 16, 128, 240, 241, 1024, 2048]) {
+      const slice = sanityBuffer.subarray(0, len);
+      const h = withSecAndSeed.createHasher();
+      h.update(slice.subarray(0, Math.floor(len / 3)));
+      h.update(slice.subarray(Math.floor(len / 3)));
+      assert.equal(h.digestHex(), withSecAndSeed.hashHex(slice));
+      assert.equal(h.digest(), withSecAndSeed.hash(slice));
+    }
+  }
 
-console.log('\nAll tests passed.');
+  // ── 3. All input types (TypedArrays, DataView, ArrayBuffer, SAB, UTF-8/Cons/Sliced strings) ──
+  console.log('3. Input types, V8 string representations & boundary lengths');
+  for (const algo of ALL_ALGOS) {
+    const raw = sanityBuffer.subarray(0, 64);
+    const expected = algo.hashHex(raw);
+
+    // ArrayBuffer
+    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    assert.equal(algo.hashHex(ab), expected);
+    assert.equal(algo.hash(ab), algo.hash(raw));
+
+    // DataView (with non-zero byteOffset)
+    const padded = Buffer.concat([Buffer.alloc(5, 0x11), raw, Buffer.alloc(3, 0x22)]);
+    const dv = new DataView(padded.buffer, padded.byteOffset + 5, 64);
+    assert.equal(algo.hashHex(dv), expected);
+    assert.equal(algo.hash(dv), algo.hash(raw));
+
+    // Other TypedArrays over the exact same bytes
+    assert.equal(algo.hashHex(new Int8Array(ab)), expected);
+    assert.equal(algo.hashHex(new Uint8ClampedArray(ab)), expected);
+    assert.equal(algo.hashHex(new Uint16Array(ab)), expected);
+    assert.equal(algo.hashHex(new Int32Array(ab)), expected);
+    assert.equal(algo.hashHex(new Float64Array(ab)), expected);
+    assert.equal(algo.hashHex(new BigUint64Array(ab)), expected);
+    if (typeof Float16Array === 'function') {
+      assert.equal(algo.hashHex(new Float16Array(ab)), expected);
+    }
+
+    // SharedArrayBuffer (bare + Uint8Array view + DataView + hashInto target)
+    const sab = new SharedArrayBuffer(64);
+    const sabView = new Uint8Array(sab);
+    sabView.set(raw);
+    assert.equal(algo.hashHex(sab), expected);
+    assert.equal(algo.hash(sab), algo.hash(raw));
+    assert.equal(algo.hashHex(sabView), expected);
+    assert.equal(algo.hashHex(new DataView(sab)), expected);
+    assert.equal(algo.hashHex(new SharedArrayBuffer(0)), algo.hashHex(Buffer.alloc(0)));
+    const sabOut = new Uint8Array(new SharedArrayBuffer(16));
+    algo.hashInto(raw, sabOut);
+    assert.equal(Buffer.from(sabOut.subarray(0, algo.byteLength)).toString('hex'), expected);
+
+    // Resizable ArrayBuffer (Node 20+)
+    if (typeof ArrayBuffer.prototype.resize === 'function') {
+      const rab = new ArrayBuffer(64, { maxByteLength: 128 });
+      const rabView = new Uint8Array(rab, 8, 24);
+      rabView.set(sanityBuffer.subarray(0, 24));
+      assert.equal(algo.hashHex(rabView), algo.hashHex(sanityBuffer.subarray(0, 24)));
+      rab.resize(8);
+      assert.equal(algo.hashHex(rabView), algo.hashHex(Buffer.alloc(0)));
+      assert.equal(algo.hash(rabView), algo.hash(Buffer.alloc(0)));
+    }
+
+    // Empty inputs across all forms
+    const emptyHex = algo.hashHex(Buffer.alloc(0));
+    const emptyInt = algo.hash(Buffer.alloc(0));
+    assert.equal(algo.hashHex(''), emptyHex);
+    assert.equal(algo.hash(''), emptyInt);
+    assert.equal(algo.hashHex(new Uint8Array(0)), emptyHex);
+    assert.equal(algo.hash(new Uint8Array(0)), emptyInt);
+    assert.equal(algo.hashHex(new ArrayBuffer(0)), emptyHex);
+    assert.equal(algo.hash(new ArrayBuffer(0)), emptyInt);
+    assert.equal(algo.hashHex(new DataView(new ArrayBuffer(0))), emptyHex);
+
+    // In-place overlapping hashInto(buf, buf) and hashInto(buf, buf, offset)
+    {
+      const overlapOffHeap = Buffer.from(sanityBuffer.subarray(0, 128));
+      const expectedOverlap = algo.hashBytes(overlapOffHeap);
+      assert.equal(algo.hashInto(overlapOffHeap, overlapOffHeap), overlapOffHeap);
+      assert.deepEqual(overlapOffHeap.subarray(0, algo.byteLength), expectedOverlap);
+
+      const overlapOffset = Buffer.from(sanityBuffer.subarray(0, 128));
+      const expectedOffset = algo.hashBytes(overlapOffset);
+      assert.equal(algo.hashInto(overlapOffset, overlapOffset, 4), overlapOffset);
+      assert.deepEqual(overlapOffset.subarray(4, 4 + algo.byteLength), expectedOffset);
+
+      // Small on-heap Uint8Array in-place overlap
+      const smallOverlap = new Uint8Array(16);
+      smallOverlap.set(sanityBuffer.subarray(0, 16));
+      const expectedSmall = algo.hashBytes(smallOverlap);
+      assert.equal(algo.hashInto(smallOverlap, smallOverlap), smallOverlap);
+      assert.deepEqual(Buffer.from(smallOverlap.subarray(0, algo.byteLength)), expectedSmall);
+    }
+
+    // Diverse string representations: flat ASCII, Latin1, UTF-16, ConsString, SlicedString,
+    // lone surrogates, short/medium/large boundaries (24, 48, 4096, 65536, >192KB)
+    const consAscii = 'prefix-part-one-'.repeat(4) + 'suffix-part-two-'.repeat(4);
+    const consUtf16 = 'prefix-日-'.repeat(4) + 'suffix-🚀-'.repeat(4);
+    const slicedAscii = ('0123456789abcdef'.repeat(20)).slice(13, 141);
+    const slicedLatin1 = ('éàüöñçßÿ'.repeat(40)).slice(5, 133);
+    const testStrings = [
+      'hello world',
+      'héllo 🌍 日本語 🚀',
+      consAscii,
+      consUtf16,
+      slicedAscii,
+      slicedLatin1,
+      'a'.repeat(23),
+      'a'.repeat(24),
+      'a'.repeat(25),
+      'a'.repeat(47),
+      'a'.repeat(48),
+      'a'.repeat(49),
+      'é'.repeat(24),
+      'é'.repeat(25),
+      'é'.repeat(64),
+      'é'.repeat(2500),       // non-ASCII Latin1 > 4096B UTF-8 (exercises growable scratch)
+      'é'.repeat(100000),     // non-ASCII Latin1 > 192KB UTF-8 (exercises heap fallback)
+      '日'.repeat(96),
+      '🚀'.repeat(48),
+      '🚀'.repeat(49),
+      'a'.repeat(1020),
+      'a'.repeat(1024),
+      'a'.repeat(1021) + '🚀',
+      'a'.repeat(1022) + '日',
+      'a'.repeat(24) + '\uD800',
+      'a'.repeat(48) + '\uD800',
+      'a'.repeat(65536),
+      'a'.repeat(65537),
+      '日'.repeat(21845),
+      '日'.repeat(21846),
+      'a'.repeat(200000),     // > 192KB flat ASCII
+      'long-string-'.repeat(2000),
+    ];
+    for (const str of testStrings) {
+      const expectedBuf = Buffer.from(str, 'utf8');
+      const expHex = algo.hashHex(expectedBuf);
+      const expInt = algo.hash(expectedBuf);
+      assert.equal(algo.hash(str), expInt);
+      assert.equal(algo.hashHex(str), expHex);
+      assert.equal(algo.hashBytes(str).toString('hex'), expHex);
+      const intoOut = new Uint8Array(algo.byteLength);
+      algo.hashInto(str, intoOut);
+      assert.equal(Buffer.from(intoOut).toString('hex'), expHex);
+      assert.equal(algo.createHasher().update(str).digestHex(), expHex);
+      assert.equal(algo.withSeed(7).hash(str), algo.withSeed(7).hash(expectedBuf));
+    }
+    assert.equal(
+      xxh3.withSecret(secret).hash(consAscii),
+      xxh3.withSecret(secret).hash(Buffer.from(consAscii, 'utf8'))
+    );
+    assert.equal(
+      xxh3.withSecretAndSeed(secret, BIG_SEED64).hash(slicedLatin1),
+      xxh3.withSecretAndSeed(secret, BIG_SEED64).hash(Buffer.from(slicedLatin1, 'utf8'))
+    );
+  }
+
+  // ── 4. Independent Buffer ownership & 8 KB output pool rotation ──
+  console.log('4. Buffer ownership & output pool rotation');
+  for (const algo of ALL_ALGOS) {
+    const first = algo.hashBytes(sanityBuffer);
+    const snapshot = Buffer.from(first);
+    const second = algo.hashBytes(Buffer.alloc(0));
+    assert.ok(Buffer.isBuffer(second));
+    second.fill(0xff);
+    assert.deepEqual(first, snapshot);
+
+    const h = algo.createHasher().update(sanityBuffer);
+    const d1 = h.digestBytes();
+    const d1Copy = Buffer.from(d1);
+    const d2 = h.reset().digestBytes();
+    d2.fill(0xff);
+    assert.deepEqual(d1, d1Copy);
+
+    // Force multiple rotations of the 8 KiB output slab pool (1200 * 16B = 19.2 KiB)
+    const kept = [];
+    for (let i = 0; i < 1200; i++) {
+      const inp = Buffer.from(`pool-rotation-${i}`);
+      kept.push([algo.hashBytes(inp), algo.hashHex(inp)]);
+    }
+    for (const [buf, expHex] of kept) {
+      assert.equal(buf.toString('hex'), expHex);
+    }
+  }
+
+  // ── 5. Streaming Hasher: non-destructive digest, reset, clone, chunking ──
+  console.log('5. Streaming Hasher semantics');
+  for (const algo of ALL_ALGOS) {
+    const hf = algo === xxh3 || algo === xxh128
+      ? algo.withSecret(secret)
+      : algo.withSeed(SEED32);
+
+    const h = hf.createHasher();
+    assert.equal(h.byteLength, algo.byteLength);
+
+    // Rolling non-destructive digests
+    h.update(sanityBuffer.subarray(0, 17));
+    const d17 = h.digestHex();
+    assert.equal(d17, hf.hashHex(sanityBuffer.subarray(0, 17)));
+    assert.equal(h.digestHex(), d17);
+
+    // Fork with clone()
+    const branchA = h.clone();
+    const branchB = h.clone();
+
+    branchA.update(sanityBuffer.subarray(17, 250));
+    branchB.update('different suffix');
+
+    assert.equal(branchA.digestHex(), hf.hashHex(sanityBuffer.subarray(0, 250)));
+    assert.equal(h.digestHex(), d17);
+    assert.notEqual(branchA.digestHex(), branchB.digestHex());
+
+    // Reset reuses state cleanly
+    assert.equal(h.reset(), h);
+    assert.equal(h.digestHex(), hf.hashHex(Buffer.alloc(0)));
+    h.update(sanityBuffer.subarray(0, 1));
+    h.update(Buffer.alloc(0));
+    h.update('');
+    assert.equal(h.digestHex(), hf.hashHex(sanityBuffer.subarray(0, 1)));
+
+    // Multi-chunk split invariance across key boundaries
+    const splits = [0, 1, 15, 16, 17, 128, 240, 241, 512, 1024, sanityBuffer.length];
+    h.reset();
+    for (let i = 0; i < splits.length - 1; i++) {
+      h.update(sanityBuffer.subarray(splits[i], splits[i + 1]));
+    }
+    assert.equal(h.digestHex(), hf.hashHex(sanityBuffer));
+  }
+
+  // ── 6. Async stream helpers (Node Readable, Web ReadableStream, generators, arrays) ──
+  console.log('6. Async hashStream* helpers');
+  for (const algo of ALL_ALGOS) {
+    const chunks = [
+      sanityBuffer.subarray(0, 50),
+      'middle-utf8-🚀',
+      sanityBuffer.subarray(50, 500),
+      new Uint8Array(sanityBuffer.subarray(500, 1200)),
+    ];
+    const combined = Buffer.concat(
+      chunks.map((c) => (typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c)))
+    );
+    const expectedInt = algo.hash(combined);
+    const expectedHex = algo.hashHex(combined);
+    const expectedBytes = algo.hashBytes(combined);
+
+    // Sync iterable
+    assert.equal(await algo.hashStream(chunks), expectedInt);
+    assert.equal(await algo.hashStreamHex(chunks), expectedHex);
+    assert.deepEqual(await algo.hashStreamBytes(chunks), expectedBytes);
+
+    // Node Readable stream
+    assert.equal(await algo.hashStreamHex(Readable.from(chunks)), expectedHex);
+
+    // Web ReadableStream
+    const webStream = new ReadableStream({
+      start(controller) {
+        for (const c of chunks) controller.enqueue(c);
+        controller.close();
+      },
+    });
+    assert.equal(await algo.hashStream(webStream), expectedInt);
+
+    // Async generator
+    async function* gen() {
+      for (const c of chunks) {
+        await Promise.resolve();
+        yield c;
+      }
+    }
+    assert.deepEqual(await algo.hashStreamBytes(gen()), expectedBytes);
+
+    // Non-iterable AND string inputs must reject with TypeError
+    for (const badStream of [123, null, undefined, {}, 'path/to/file.bin', '']) {
+      await assert.rejects(() => algo.hashStream(badStream), TypeError);
+      await assert.rejects(() => algo.hashStreamHex(badStream), TypeError);
+      await assert.rejects(() => algo.hashStreamBytes(badStream), TypeError);
+    }
+  }
+
+  // ── 7. Unbound methods, frozen objects, strict 1-arg map safety, GC & TurboFan stress ──
+  console.log('7. Unbound methods, immutability, TurboFan warmup & GC stress');
+  for (const algo of ALL_ALGOS) {
+    assert.ok(Object.isFrozen(algo));
+    const seeded = algo.withSeed(42);
+    assert.ok(Object.isFrozen(seeded));
+    assert.equal('withSeed' in seeded, false);
+    assert.equal('withSecret' in seeded, false);
+    assert.equal('withSecretAndSeed' in seeded, false);
+
+    // Destructured callbacks work without `this`
+    const { hash, hashHex, hashBytes, hashInto, hashStreamHex, createHasher } = seeded;
+    const inputs = ['a', 'bb', 'ccc'];
+    // Array.prototype.map passes (el, index, array) — must NOT treat index as seed!
+    assert.deepEqual(inputs.map(hash), inputs.map((x) => seeded.hash(x)));
+    assert.deepEqual(inputs.map(hashHex), inputs.map((x) => seeded.hashHex(x)));
+    assert.deepEqual(inputs.map(hashBytes), inputs.map((x) => seeded.hashBytes(x)));
+    const out = new Uint8Array(algo.byteLength);
+    assert.equal(hashInto('a', out), out);
+    assert.equal(Buffer.from(out).toString('hex'), seeded.hashHex('a'));
+    assert.equal(await hashStreamHex(['a']), seeded.hashHex('a'));
+    assert.equal(createHasher().update('a').digestHex(), seeded.hashHex('a'));
+  }
+
+  // Destructure method from ephemeral withSeed/withSecret/withSecretAndSeed & force GC
+  {
+    const keptFns = [];
+    const keptHashers = [];
+    for (let i = 0; i < 200; i++) {
+      const { hash } = xxh3.withSeed(BigInt(i + 1));
+      const { hashHex, createHasher } = xxh128.withSecretAndSeed(secret, BigInt(i + 1));
+      const { hashBytes } = xxh3.withSecret(secret);
+      keptFns.push([hash, hashHex, hashBytes, BigInt(i + 1)]);
+      const h = createHasher();
+      h.update(sanityBuffer.subarray(0, 300));
+      keptHashers.push([h.clone(), hashHex(sanityBuffer.subarray(0, 300))]);
+    }
+    if (typeof global.gc === 'function') global.gc();
+    for (const [hash, hashHex, hashBytes, s] of keptFns) {
+      assert.equal(hash(sanityBuffer.subarray(0, 300)), xxh3.withSeed(s).hash(sanityBuffer.subarray(0, 300)));
+      assert.equal(
+        hashHex(sanityBuffer.subarray(0, 300)),
+        xxh128.withSecretAndSeed(secret, s).hashHex(sanityBuffer.subarray(0, 300))
+      );
+      assert.deepEqual(
+        hashBytes(sanityBuffer.subarray(0, 300)),
+        xxh3.withSecret(secret).hashBytes(sanityBuffer.subarray(0, 300))
+      );
+    }
+    for (const [cloned, expected] of keptHashers) {
+      assert.equal(cloned.digestHex(), expected);
+    }
+  }
+
+  // Warm up TurboFan V8 Fast API call sites, then verify exceptions still throw cleanly
+  {
+    const sampleBuf = Buffer.alloc(32, 0x42);
+    const sampleStr = 'turbofan-fast-api-warmup-string';
+    const sampleOut = Buffer.alloc(16);
+    for (const algo of ALL_ALGOS) {
+      const h = algo.createHasher();
+      for (let i = 0; i < 10000; i++) {
+        algo.hash(sampleBuf);
+        algo.hash(sampleStr);
+        algo.hashBytes(sampleBuf);
+        algo.hashInto(sampleBuf, sampleOut, 0);
+        h.update(sampleBuf);
+        h.update(sampleStr);
+        h.digest();
+        h.reset();
+      }
+      // Now pass bad inputs into the compiled fast-call sites
+      assert.throws(() => algo.hash(123), TypeError);
+      assert.throws(() => algo.hash(null), TypeError);
+      assert.throws(() => algo.hashInto(sampleBuf, new Uint8Array(1), 0), RangeError);
+      assert.throws(() => h.update(123), TypeError);
+    }
+  }
+
+  // ── 8. Error contracts ──
+  console.log('8. Error contracts');
+  for (const algo of ALL_ALGOS) {
+    const fakeSab = Object.create(SharedArrayBuffer.prototype);
+    let getterCalled = false;
+    const hostileSab = Object.create(SharedArrayBuffer.prototype, {
+      length: {
+        get() {
+          getterCalled = true;
+          return 8;
+        },
+      },
+    });
+    for (const bad of [undefined, null, 123, true, {}, [], fakeSab, hostileSab]) {
+      assert.throws(() => algo.hash(bad), TypeError);
+      assert.throws(() => algo.hashHex(bad), TypeError);
+      assert.throws(() => algo.hashBytes(bad), TypeError);
+      assert.throws(() => algo.hashInto(bad, new Uint8Array(16)), TypeError);
+      assert.throws(() => algo.createHasher().update(bad), TypeError);
+    }
+    assert.equal(getterCalled, false);
+    assert.throws(() => algo.hash(), TypeError);
+    assert.throws(() => algo.hashInto('a'), TypeError);
+
+    // Detached ArrayBuffer & detached views
+    const detAb = new ArrayBuffer(16);
+    const detU8 = new Uint8Array(detAb);
+    const detDv = new DataView(detAb);
+    structuredClone(detAb, { transfer: [detAb] });
+    assert.throws(() => algo.hash(detAb), TypeError);
+    assert.throws(() => algo.hash(detU8), TypeError);
+    assert.throws(() => algo.hash(detDv), TypeError);
+    assert.throws(() => algo.hashInto('a', detU8), TypeError);
+    assert.throws(() => algo.createHasher().digestInto(detU8), TypeError);
+
+    // hashInto / digestInto output validation
+    assert.throws(() => algo.hashInto('a', new Uint16Array(16)), TypeError);
+    assert.throws(() => algo.hashInto('a', new ArrayBuffer(16)), TypeError);
+    assert.throws(() => algo.hashInto('a', 'not-a-buf'), TypeError);
+    assert.throws(() => algo.hashInto('a', new Uint8Array(algo.byteLength - 1)), RangeError);
+    assert.throws(() => algo.hashInto('a', new Uint8Array(algo.byteLength), 1), RangeError);
+    assert.throws(() => algo.hashInto('a', new Uint8Array(16), -1), RangeError);
+    assert.throws(() => algo.hashInto('a', new Uint8Array(16), 1.5), RangeError);
+    assert.throws(() => algo.hashInto('a', new Uint8Array(16), NaN), RangeError);
+    assert.throws(() => algo.hashInto('a', new Uint8Array(16), '0'), TypeError);
+
+    // Direct Hasher construction forbidden & frozen prototype
+    const h = algo.createHasher();
+    assert.ok(Object.isFrozen(Object.getPrototypeOf(h)));
+    assert.throws(() => new h.constructor(), TypeError);
+    // Invalid receiver on Hasher methods
+    assert.throws(() => h.update.call({}, 'a'), TypeError);
+    assert.throws(() => h.digest.call({}), TypeError);
+    assert.throws(() => h.digestHex.call({}), TypeError);
+    assert.throws(() => h.digestBytes.call({}), TypeError);
+    assert.throws(() => h.digestInto.call({}, new Uint8Array(16)), TypeError);
+    assert.throws(() => h.reset.call({}), TypeError);
+    assert.throws(() => h.clone.call({}), TypeError);
+  }
+
+  // Seed validation
+  assert.throws(() => xxh32.withSeed(), TypeError);
+  assert.throws(() => xxh32.withSeed(1n), TypeError);
+  assert.throws(() => xxh32.withSeed('0'), TypeError);
+  assert.throws(() => xxh32.withSeed(-1), RangeError);
+  assert.throws(() => xxh32.withSeed(0x100000000), RangeError);
+  assert.throws(() => xxh32.withSeed(1.5), RangeError);
+  assert.throws(() => xxh32.withSeed(NaN), RangeError);
+  assert.throws(() => xxh32.withSeed(Infinity), RangeError);
+
+  for (const algo of [xxh64, xxh3, xxh128]) {
+    assert.throws(() => algo.withSeed(), TypeError);
+    assert.throws(() => algo.withSeed('0'), TypeError);
+    assert.throws(() => algo.withSeed(-1), RangeError);
+    assert.throws(() => algo.withSeed(Number.MAX_SAFE_INTEGER + 1), RangeError);
+    assert.throws(() => algo.withSeed(1.5), RangeError);
+    assert.throws(() => algo.withSeed(NaN), RangeError);
+    assert.throws(() => algo.withSeed(-1n), RangeError);
+    assert.throws(() => algo.withSeed(1n << 64n), RangeError);
+    assert.equal(typeof algo.withSeed(0).hash('a'), 'bigint');
+    assert.equal(typeof algo.withSeed(Number.MAX_SAFE_INTEGER).hash('a'), 'bigint');
+    assert.equal(typeof algo.withSeed((1n << 64n) - 1n).hash('a'), 'bigint');
+  }
+
+  // Secret & withSecretAndSeed validation
+  for (const algo of [xxh3, xxh128]) {
+    assert.throws(() => algo.withSecret(), TypeError);
+    assert.throws(() => algo.withSecret('a'.repeat(200)), TypeError);
+    assert.throws(() => algo.withSecret(Buffer.alloc(135)), RangeError);
+    assert.equal(typeof algo.withSecret(Buffer.alloc(136)).hash('test'), 'bigint');
+
+    // withSecretAndSeed requires BOTH valid secret AND valid seed
+    assert.throws(() => algo.withSecretAndSeed(), TypeError);
+    assert.throws(() => algo.withSecretAndSeed(Buffer.alloc(136)), TypeError);
+    assert.throws(() => algo.withSecretAndSeed(Buffer.alloc(136), undefined), TypeError);
+    assert.throws(() => algo.withSecretAndSeed(Buffer.alloc(136), '0'), TypeError);
+    assert.throws(() => algo.withSecretAndSeed(Buffer.alloc(136), -1n), RangeError);
+    assert.throws(() => algo.withSecretAndSeed(Buffer.alloc(136), 1n << 64n), RangeError);
+    assert.throws(() => algo.withSecretAndSeed('a'.repeat(200), 1n), TypeError);
+    assert.throws(() => algo.withSecretAndSeed(Buffer.alloc(135), 1n), RangeError);
+    assert.equal(typeof algo.withSecretAndSeed(Buffer.alloc(136), 0n).hash('test'), 'bigint');
+  }
+
+  // Raw native binding defensive validation + Float16Array
+  {
+    const out16 = new Uint8Array(16);
+    for (const badState of [null, undefined, {}, 123, new ArrayBuffer(16)]) {
+      assert.throws(() => rawBinding.hasher.updateBin(badState, Buffer.from('a')), TypeError);
+      assert.throws(() => rawBinding.hasher.digest32(badState), TypeError);
+      assert.throws(() => rawBinding.hasher.digest64(badState), TypeError);
+      assert.throws(() => rawBinding.hasher.digest128(badState), TypeError);
+      assert.throws(() => rawBinding.hasher.digestHex(badState), TypeError);
+      assert.throws(() => rawBinding.hasher.digestInto(badState, out16, 0), TypeError);
+      assert.throws(() => rawBinding.hasher.reset(badState), TypeError);
+      assert.throws(() => rawBinding.hasher.clone(badState), TypeError);
+    }
+
+    assert.throws(() => rawBinding.bindSecret(2, new Uint8Array(135)), RangeError);
+    assert.throws(() => rawBinding.bindSecret(2, {}), TypeError);
+    assert.throws(() => rawBinding.bindSecretAndSeed(2, new Uint8Array(136), -1n), RangeError);
+
+    if (typeof Float16Array === 'function') {
+      const f16 = new Float16Array([1.5, -2.25, 3.5, 4.0]);
+      const f16Bytes = new Uint8Array(f16.buffer, f16.byteOffset, f16.byteLength);
+      for (const algo of ALL_ALGOS) {
+        assert.equal(algo.hash(f16), algo.hash(f16Bytes));
+        assert.throws(() => algo.hashInto('abc', f16), TypeError);
+        assert.throws(() => algo.createHasher().digestInto(f16), TypeError);
+      }
+      const f16Secret = new Float16Array(80);
+      for (let i = 0; i < f16Secret.length; i++) f16Secret[i] = i;
+      const f16SecretBytes = new Uint8Array(
+        f16Secret.buffer,
+        f16Secret.byteOffset,
+        f16Secret.byteLength
+      );
+      assert.equal(
+        xxh3.withSecret(f16Secret).hashHex('hello world'),
+        xxh3.withSecret(f16SecretBytes).hashHex('hello world')
+      );
+    }
+  }
+
+  // TypeScript declaration parity check (index.d.ts vs index.d.mts)
+  {
+    const dtsPath = path.join(entryDir, 'index.d.ts');
+    const dmtsPath = path.join(entryDir, 'index.d.mts');
+    if (fs.existsSync(dtsPath) && fs.existsSync(dmtsPath)) {
+      const dts = fs.readFileSync(dtsPath, 'utf8').trim();
+      const dmts = fs.readFileSync(dmtsPath, 'utf8').trim();
+      assert.ok(
+        dmts.startsWith(dts),
+        'index.d.mts must stay strictly synchronized with index.d.ts'
+      );
+    }
+  }
+
+  // ── 9. worker_threads safety (8 concurrent workers hashing >240B x86-dispatch payloads) ──
+  console.log('9. worker_threads safety (8 concurrent workers, 4 KB payloads)');
+  const entryPath = JSON.stringify(require.resolve(ENTRY));
+  await Promise.all(
+    Array.from({ length: 8 }, (_, idx) => new Promise((resolve, reject) => {
+      const worker = new Worker(`
+        const assert = require('node:assert/strict');
+        const { xxh32, xxh64, xxh3, xxh128 } = require(${entryPath});
+        const sab = new SharedArrayBuffer(4096);
+        const view = new Uint8Array(sab);
+        for (let i = 0; i < view.length; i++) view[i] = (i + ${idx + 1}) & 0xff;
+        const secret = view.subarray(0, 192);
+
+        const s3 = xxh3.withSeed(${idx + 1});
+        const h3 = s3.createHasher().update(sab);
+        assert.equal(h3.clone().digestHex(), s3.hashHex(sab));
+        assert.equal(xxh3.hash(sab), xxh3.createHasher().update(sab).digest());
+        assert.equal(xxh3.withSecret(secret).hash(sab), xxh3.withSecret(secret).createHasher().update(sab).digest());
+        assert.equal(
+          xxh3.withSecretAndSeed(secret, ${idx + 1}n).hash(sab),
+          xxh3.withSecretAndSeed(secret, ${idx + 1}n).createHasher().update(sab).digest()
+        );
+        assert.equal(xxh128.hash(sab), xxh128.createHasher().update(sab).digest());
+        assert.equal(xxh32.hash('worker-' + ${idx}), xxh32.createHasher().update('worker-' + ${idx}).digest());
+        assert.equal(xxh64.hash(sab), xxh64.createHasher().update(sab).digest());
+      `, { eval: true });
+      worker.on('error', reject);
+      worker.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Worker exited with code ${code}`));
+      });
+    }))
+  );
+
+  console.log(`\nAll v3 tests passed (${rawBinding.engine}).`);
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

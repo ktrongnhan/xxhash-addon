@@ -24,7 +24,7 @@ function findJsonFiles(dir) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       files.push(...findJsonFiles(fullPath));
-    } else if (entry.name.endsWith('.json')) {
+    } else if (entry.name.endsWith('.json') && entry.name !== 'bench-compare-results.json') {
       files.push(fullPath);
     }
   }
@@ -38,6 +38,8 @@ function platformLabel(meta) {
 
 function compilerShort(compiler) {
   if (!compiler || compiler === 'unknown') return 'default';
+  const clangCl = compiler.match(/clang-?cl.*?(\d+\.\d+\.\d+)/i);
+  if (clangCl) return `ClangCL ${clangCl[1]}`;
   const gcc = compiler.match(/gcc.*?(\d+\.\d+\.\d+)/i);
   if (gcc) return `GCC ${gcc[1]}`;
   const appleClang = compiler.match(/Apple clang.*?(\d+\.\d+\.\d+)/i);
@@ -73,7 +75,7 @@ benchmarks.sort((a, b) => {
   return key(a.metadata).localeCompare(key(b.metadata));
 });
 
-const hashColumns = ['XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+const hashColumns = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
 
 // ── Headline table (streaming @ 64 KB chunks) for README ──
 let md = '## Benchmark Results\n\n';

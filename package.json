@@ -1,30 +1,43 @@
 {
   "name": "xxhash-addon",
   "version": "2.1.2",
-  "description": "Yet another xxhash addon for Node.js",
-  "main": "xxhash-addon.js",
-  "typings": "index.d.ts",
+  "description": "High-performance xxHash (XXH32, XXH64, XXH3, XXH128) native addon for Node.js",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./index.d.mts",
+        "default": "./index.mjs"
+      },
+      "require": {
+        "types": "./index.d.ts",
+        "default": "./index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
-    "install": "node install.js",
-    "test": "node xxhash-addon.test.js",
+    "build": "node scripts/build.js --all",
+    "build:napi": "node scripts/build.js --napi",
+    "build:v8": "node scripts/build.js --v8",
+    "test": "node xxhash-addon.test.js && node -e \"const cp = require('node:child_process'); const r = cp.spawnSync(process.execPath, ['xxhash-addon.test.js'], { stdio: 'inherit', env: { ...process.env, XXHASH_FORCE_NAPI: '1' } }); process.exit(r.status ?? 1);\"",
+    "test:v8": "node xxhash-addon.test.js",
+    "test:napi": "node -e \"const cp = require('node:child_process'); const r = cp.spawnSync(process.execPath, ['xxhash-addon.test.js'], { stdio: 'inherit', env: { ...process.env, XXHASH_FORCE_NAPI: '1' } }); process.exit(r.status ?? 1);\"",
+    "test:scripts": "node --test scripts/fetch-v8-fast-api-header.test.js scripts/generate-platform-packages.test.js scripts/prepare-release.test.js scripts/publish-release.test.js scripts/start-release.test.js scripts/verify-packed-install.test.js scripts/verify-release.test.js",
     "benchmark": "node benchmark.js",
-    "ci:build": "node-gyp rebuild --verbose --ensure --jobs max",
-    "debug:build": "DEBUG=1 node-gyp rebuild --debug --verbose --ensure --jobs max",
-    "debug:build:windows": "set DEBUG=1 && node-gyp rebuild --debug --verbose --ensure --jobs max && set DEBUG=",
-    "debug:test:windows": "set DEBUG=1 && node xxhash-addon.test.js && set DEBUG=",
-    "debug:benchmark:windows": "set DEBUG=1 && node benchmark.js && set DEBUG="
+    "ci:build": "node scripts/build.js --all --verbose --ensure",
+    "debug:build": "node scripts/build.js --all --debug --verbose --ensure",
+    "debug:build:windows": "node scripts/build.js --all --debug --verbose --ensure",
+    "debug:test:windows": "set DEBUG=1&& node xxhash-addon.test.js && set DEBUG=",
+    "debug:benchmark:windows": "set DEBUG=1&& node benchmark.js && set DEBUG="
   },
   "files": [
-    "/xxHash/xxhash.h",
-    "/xxHash/xxhash.c",
-    "/xxHash/xxh_x86dispatch.c",
-    "/xxHash/xxh_x86dispatch.h",
-    "/src",
-    "/prebuilds",
-    "binding.gyp",
+    "index.cjs",
+    "index.mjs",
     "index.d.ts",
-    "install.js",
-    "xxhash-addon.js"
+    "index.d.mts",
+    "lib/load-binding.cjs"
   ],
   "repository": {
     "type": "git",
@@ -32,11 +45,23 @@
   },
   "keywords": [
     "xxhash",
-    "hash"
+    "xxh3",
+    "xxh32",
+    "xxh64",
+    "xxh128",
+    "hash",
+    "non-cryptographic"
   ],
   "author": "Nhan Khong <knhana7@gmail.com>",
-  "dependencies": {
-    "node-gyp-build": "^4.8.0"
+  "optionalDependencies": {
+    "@xxhash-addon/linux-x64-gnu": "2.1.2",
+    "@xxhash-addon/linux-x64-musl": "2.1.2",
+    "@xxhash-addon/linux-arm64-gnu": "2.1.2",
+    "@xxhash-addon/linux-arm64-musl": "2.1.2",
+    "@xxhash-addon/darwin-arm64": "2.1.2",
+    "@xxhash-addon/darwin-x64": "2.1.2",
+    "@xxhash-addon/win32-x64-msvc": "2.1.2",
+    "@xxhash-addon/win32-arm64-msvc": "2.1.2"
   },
   "peerDependencies": {
     "@types/node": "*"
@@ -52,6 +77,6 @@
   },
   "homepage": "https://github.com/ktrongnhan/xxhash-addon#readme",
   "engines": {
-    "node": ">=8.6.0 <9.0.0 || >=10.0.0"
+    "node": ">=20.0.0"
   }
 }
