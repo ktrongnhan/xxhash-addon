@@ -123,7 +123,7 @@ jobs:
             CHANGELOG.md
           retention-days: 7
 
-  # ─── Stage 2: Build prebuilt binaries (native runners: V8 20/22/24 + N-API v8) ───
+  # ─── Stage 2: Build prebuilt binaries (native runners: V8 20/22/24/26 + N-API v8) ───
   prebuild:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -211,7 +211,20 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build & test V8 Fast API (Node 24) + universal N-API v8
+      - name: Build & test V8 Fast API (Node 24)
+        shell: bash
+        run: |
+          npm run build:v8
+          npm run test:v8
+          ABI=$(node -p "process.versions.modules")
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+
+      - name: Setup Node 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Build & test V8 Fast API (Node 26) + universal N-API v8
         shell: bash
         run: |
           npm run build
@@ -220,6 +233,16 @@ jobs:
           cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
           cp build/Release/addon-napi.node "prebuilds/${{ matrix.target }}/addon-napi.node"
           ls -lh "prebuilds/${{ matrix.target }}/"
+
+      - name: Verify ClangCL PlatformToolset in generated vcxproj
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $v8Proj = Get-Content build\addon-v8.vcxproj -Raw
+          $napiProj = Get-Content build\addon-napi.vcxproj -Raw
+          if ($v8Proj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>' -or $napiProj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>') {
+            throw "Expected <PlatformToolset>ClangCL</PlatformToolset> in generated vcxproj files"
+          }
 
       - name: Audit glibc symbols <= 2.28 (Linux)
         if: matrix.platform == 'linux'
@@ -250,7 +273,7 @@ jobs:
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 3: Build musl prebuilds (Alpine containers: Node 20/22/24) ───
+  # ─── Stage 3: Build musl prebuilds (Alpine containers: Node 20/22/24/26) ───
   prebuild-musl:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -274,10 +297,10 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Build and test in Alpine containers (Node 20, 22, 24)
+      - name: Build and test in Alpine containers (Node 20, 22, 24, 26)
         run: |
           mkdir -p "prebuilds/${{ matrix.target }}"
-          for NODE_MAJOR in 20 22; do
+          for NODE_MAJOR in 20 22 24; do
             docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
               set -e
               apk add --no-cache python3 make g++
@@ -288,7 +311,7 @@ jobs:
               strip prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
             "
           done
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:26-alpine sh -c "
             set -e
             apk add --no-cache python3 make g++
             npm run build
@@ -307,7 +330,7 @@ jobs:
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 4: Verify platform optionalDependencies packages (Node 20, 22, 24) ───
+  # ─── Stage 4: Verify platform optionalDependencies packages (Node 20, 22, 24, 26) ───
   verify:
     needs: [prebuild, prebuild-musl]
     runs-on: ${{ matrix.runner }}
@@ -347,7 +370,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Generate scoped platform packages
         shell: bash
@@ -355,9 +378,21 @@ jobs:
           rm -rf build
           node scripts/generate-platform-packages.js
 
-      - name: Verify packed install (Node 24 — V8 Fast API + N-API fallback)
+      - name: Verify packed install (Node 26 — npm, pnpm, Yarn v1, Yarn Berry nm & PnP)
         shell: bash
-        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}"
+        run: |
+          node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+          node scripts/verify-all-pms.js --target "${{ matrix.target }}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify packed install (Node 24 — npm, pnpm, Yarn v1, Yarn Berry nm & PnP)
+        shell: bash
+        run: |
+          node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+          node scripts/verify-all-pms.js --target "${{ matrix.target }}"
 
       - uses: actions/setup-node@v4
         with:
@@ -365,7 +400,7 @@ jobs:
 
       - name: Verify packed install (Node 22 — V8 Fast API + N-API fallback)
         shell: bash
-        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}"
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
 
       - uses: actions/setup-node@v4
         with:
@@ -373,7 +408,7 @@ jobs:
 
       - name: Verify packed install (Node 20 — V8 Fast API + N-API fallback)
         shell: bash
-        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}"
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
 
   verify-musl:
     needs: [prebuild, prebuild-musl]
@@ -404,14 +439,22 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: Verify scoped musl platform package in Alpine containers (Node 20, 22, 24)
+      - name: Verify scoped musl platform package in Alpine containers (Node 20, 22, 24, 26)
         run: |
           rm -rf build
-          for NODE_MAJOR in 20 22 24; do
+          for NODE_MAJOR in 20 22; do
             docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
               set -e
               node scripts/generate-platform-packages.js
-              node scripts/verify-packed-install.js --target ${{ matrix.target }}
+              node scripts/verify-packed-install.js --target ${{ matrix.target }} --pm npm
+            "
+          done
+          for NODE_MAJOR in 24 26; do
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
+              set -e
+              node scripts/generate-platform-packages.js
+              node scripts/verify-packed-install.js --target ${{ matrix.target }} --pm npm
+              node scripts/verify-all-pms.js --target ${{ matrix.target }}
             "
           done
 

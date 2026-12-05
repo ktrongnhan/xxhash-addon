@@ -13,7 +13,7 @@
 - Dual CommonJS and ES module exports with bundled `.d.ts` and `.d.mts` TypeScript declarations, static bundler-friendly platform loader, and `worker_threads` support.
 
 ### Performance
-- Dual-engine native architecture: **V8 Fast API (`v8::CFunction`)** binaries for Node.js 20/22/24 (`addon-v8-{115,127,137}.node`) paired with an optimized **pure-C99 Node-API v8** universal fallback (`addon-napi.node`, selectable via `XXHASH_FORCE_NAPI=1`), consistently beating `zlib.crc32` across all payload sizes (`0 B`–`16 MB`).
+- Dual-engine native architecture: **V8 Fast API (`v8::CFunction`)** binaries for Node.js 20/22/24/26 (`addon-v8-<abi>.node`) paired with an optimized **pure-C99 Node-API v8** universal fallback (`addon-napi.node`, selectable via `XXHASH_FORCE_NAPI=1`), consistently beating `zlib.crc32` across all payload sizes (`0 B`–`16 MB`).
 - Zero-copy flat ASCII string hashing via `v8::FastOneByteString` + NEON/SSE2/SWAR ASCII detection, plus `WriteOneByteV2` fast path for `ConsString`/`SlicedString`/`hashHex`.
 - Hybrid inline (`<= 240 B`) + runtime x86 SIMD dispatch (`SSE2`/`AVX2`/`AVX-512` for `> 240 B`) with thread-safe eager initialization (`InitOnceExecuteOnce`/`pthread_once`), pre-derived 192-byte secrets in `withSeed()`, single monomorphic `Hasher` class, C-pinned 8 KiB output pool for `hashBytes`/`digestBytes`, stack-staged `XXH32_update` and `XXH64_update` accumulators, and `ClangCL` Windows release builds for LLVM SIMD codegen.
 

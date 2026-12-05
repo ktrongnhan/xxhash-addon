@@ -8,7 +8,7 @@ High-performance `xxHash` addon for Node.js — up to ***50x faster*** than `cry
 
 Overview
 ===========
-`xxhash-addon` is a dual-engine native addon for Node.js (`>=20.0.0`) wrapping upstream [`xxHash`](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, and `XXH128`) — pairing a **V8 Fast API (`v8::CFunction`)** engine for Node.js 20/22/24 with an optimized **pure-C99 Node-API v8** universal fallback for Node.js 26+, Bun, Deno, and Electron.
+`xxhash-addon` is a dual-engine native addon for Node.js (`>=20.0.0`) wrapping upstream [`xxHash`](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, and `XXH128`) — pairing a **V8 Fast API (`v8::CFunction`)** engine for Node.js 20/22/24/26 with an optimized **pure-C99 Node-API v8** universal fallback for future Node majors, Bun, Deno, and Electron.
 
 **v3** is a breaking, API-first redesign engineered for both ergonomics and maximal performance across short keys, strings, and multi-megabyte streams. See [docs/v3-api.md](https://github.com/ktrongnhan/xxhash-addon/blob/master/docs/v3-api.md) for the full specification and v2 → v3 migration table.
 
@@ -86,7 +86,7 @@ npm install xxhash-addon
 
 Requires **Node.js `>=20.0.0`**. TypeScript projects using `Buffer` types should install `@types/node` matching their Node.js major version.
 
-Prebuilt binaries (V8 Fast API for Node 20/22/24 + universal Node-API v8 fallback for Node 26+, Bun, Deno, Electron) are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required**. Set `XXHASH_FORCE_NAPI=1` if you want to force the pure Node-API v8 fallback engine. Because the main package omits C/C++ source fallback to stay minimal, do not install with `--omit=optional`; platforms outside the 8 prebuilt targets below can build from source with `npm run build` (or offline `npm run build:napi`) in a git checkout:
+Prebuilt binaries (V8 Fast API for Node 20/22/24/26 + universal Node-API v8 fallback for future Node majors, Bun, Deno, Electron) are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required**. Set `XXHASH_FORCE_NAPI=1` if you want to force the pure Node-API v8 fallback engine. Because the main package omits C/C++ source fallback to stay minimal, do not install with `--omit=optional`; platforms outside the 8 prebuilt targets below can build from source with `npm run build` (or offline `npm run build:napi`) in a git checkout:
 
 | Platform | Architecture | Package |
 |----------|-------------|---------|
@@ -240,7 +240,7 @@ Releasing (maintainers)
 
 Keep release notes under `## Unreleased` in `CHANGELOG.md`. To release, open [Actions → Release](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/release.yml), select `master`, and enter a new stable version such as `3.0.0` without a `v` prefix.
 
-- Leave **Dry run** checked to preview the version/changelog diff and build/test all 8 `@xxhash-addon/*` platform packages (Node 20/22/24 V8 Fast API + universal Node-API v8) and `xxhash-addon` without pushing commits, creating PRs or tags, or publishing to npm.
+- Leave **Dry run** checked to preview the version/changelog diff and build/test all 8 `@xxhash-addon/*` platform packages (Node 20/22/24/26 V8 Fast API + universal Node-API v8) and `xxhash-addon` without pushing commits, creating PRs or tags, or publishing to npm.
 - Uncheck **Dry run** to update `package.json` (including `@xxhash-addon/*` `optionalDependencies`), `package-lock.json`, and `CHANGELOG.md` through a release PR, then build, verify, and publish all 8 platform packages and `xxhash-addon` with provenance.
 
 To check release scripts locally, run `npm run test:scripts` (no dependency installation required).

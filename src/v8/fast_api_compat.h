@@ -45,9 +45,9 @@ struct HasGetContents<
 template <typename Opts>
 XXH_FORCE_INLINE void* FastOptionsExternalPtr(const Opts& options) {
   if constexpr (HasDataV2<Opts>::value) {
-    return v8::External::Cast(*options.DataV2())->Value();
+    return UnwrapExternalPtr(*options.DataV2());
   } else {
-    return v8::External::Cast(*options.data)->Value();
+    return UnwrapExternalPtr(*options.data);
   }
 }
 
@@ -411,8 +411,8 @@ static ADDON_NOINLINE auto WithFastLatin1Utf8(
     size_t len,
     Fn&& fn) {
   const size_t max_bytes = len * 2u;
-  if (max_bytes <= 4096u) {
-    uint8_t stack_buf[4096];
+  if (max_bytes <= 256u) {
+    uint8_t stack_buf[256];
     size_t n = addon_latin1_to_utf8(src, len, stack_buf);
     return fn(stack_buf, n);
   }

@@ -82,6 +82,7 @@ function generatePlatformPackages(options = {}) {
       description: `Prebuilt native binaries (V8 Fast API + Node-API v8) for xxhash-addon (${spec.target})`,
       main: 'index.cjs',
       files,
+      preferUnplugged: true,
       os: spec.os,
       cpu: spec.cpu,
       ...(spec.libc ? { libc: spec.libc } : {}),

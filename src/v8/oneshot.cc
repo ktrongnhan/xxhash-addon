@@ -176,7 +176,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 1)) {
       ThrowTypeError(isolate, kInputTypeErr);
@@ -269,7 +269,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 1 || !info[0]->IsString())) {
       ThrowTypeError(isolate, kInputTypeErr);
@@ -332,7 +332,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 1)) {
       ThrowTypeError(isolate, kInputTypeErr);
@@ -379,7 +379,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 3)) {
       ThrowTypeError(isolate, "hashInto requires input, out, and offset");
@@ -458,7 +458,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 3 || !info[0]->IsString())) {
       ThrowTypeError(isolate, kInputTypeErr);
@@ -551,7 +551,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 2)) {
       ThrowTypeError(isolate, kInputTypeErr);
@@ -626,7 +626,7 @@ struct OneshotOps {
     v8::Isolate* isolate = info.GetIsolate();
     EnvState* env = nullptr;
     const BoundContext* ctx = nullptr;
-    UnpackData<M>(v8::External::Cast(*info.Data())->Value(), &env, &ctx);
+    UnpackData<M>(UnwrapExternalPtr(*info.Data()), &env, &ctx);
 
     if (ADDON_UNLIKELY(info.Length() < 2 || !info[0]->IsString())) {
       ThrowTypeError(isolate, kInputTypeErr);
@@ -861,7 +861,7 @@ v8::Local<v8::Object> CreateAlgoBundle(
 void BindSeed(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
 
   if (info.Length() < 2 || !info[0]->IsInt32()) {
     ThrowTypeError(isolate, "bindSeed requires (algo, seed)");
@@ -896,7 +896,7 @@ void BindSeed(const v8::FunctionCallbackInfo<v8::Value>& info) {
 void BindSecret(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
 
   if (info.Length() < 2 || !info[0]->IsInt32()) {
     ThrowTypeError(isolate, "bindSecret requires (algo, secret)");
@@ -939,7 +939,7 @@ void BindSecret(const v8::FunctionCallbackInfo<v8::Value>& info) {
 void BindSecretAndSeed(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
 
   if (info.Length() < 3 || !info[0]->IsInt32()) {
     ThrowTypeError(isolate, "bindSecretAndSeed requires (algo, secret, seed)");

@@ -11,7 +11,7 @@ static constexpr const char* kInputTypeErr =
 static constexpr const char* kInvalidHasherErr = "Invalid Hasher state";
 
 XXH_FORCE_INLINE HasherImpl* UnwrapHasherFast(v8::Local<v8::Value> ext_val) {
-  return static_cast<HasherImpl*>(v8::External::Cast(*ext_val)->Value());
+  return static_cast<HasherImpl*>(UnwrapExternalPtr(*ext_val));
 }
 
 static bool UnwrapHasherChecked(
@@ -20,7 +20,7 @@ static bool UnwrapHasherChecked(
     ThrowTypeError(isolate, kInvalidHasherErr);
     return false;
   }
-  auto* h = static_cast<HasherImpl*>(v8::External::Cast(*ext_val)->Value());
+  auto* h = static_cast<HasherImpl*>(UnwrapExternalPtr(*ext_val));
   if (ADDON_UNLIKELY(h == nullptr || h->freed)) {
     ThrowTypeError(isolate, kInvalidHasherErr);
     return false;
@@ -49,7 +49,7 @@ XXH_FORCE_INLINE void WriteHasherCanonical(HasherImpl* h, uint8_t* dst) {
 /* ── updateBin ───────────────────────────────────────────────────────────── */
 static void SlowUpdateBin(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   if (ADDON_UNLIKELY(info.Length() < 2)) {
     ThrowTypeError(isolate, kInputTypeErr);
     return;
@@ -100,7 +100,7 @@ static void FastUpdateBin(
 /* ── updateStr ───────────────────────────────────────────────────────────── */
 static void SlowUpdateStr(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   if (ADDON_UNLIKELY(info.Length() < 2 || !info[1]->IsString())) {
     ThrowTypeError(isolate, kInputTypeErr);
     return;
@@ -155,7 +155,7 @@ static void SlowDigest64(const v8::FunctionCallbackInfo<v8::Value>& info) {
   uint64_t digest = (h->algo == ADDON_ALGO_XXH3) ? XXH3_64bits_digest(&h->state.s3)
                                                  : XXH64_digest(&h->state.s64);
 #if ADDON_V8_U64_VIA_OUT
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   env->xxh128_out[0] = digest;
 #else
   info.GetReturnValue().Set(v8::BigInt::NewFromUnsigned(isolate, digest));
@@ -183,7 +183,7 @@ static uint64_t FastDigest64(
 
 static void SlowDigest128(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   HasherImpl* h = nullptr;
   if (ADDON_UNLIKELY(info.Length() < 1 || !UnwrapHasherChecked(isolate, info[0], &h))) {
     return;
@@ -242,7 +242,7 @@ static void SlowDigestHex(const v8::FunctionCallbackInfo<v8::Value>& info) {
 /* ── digestInto ──────────────────────────────────────────────────────────── */
 static void SlowDigestInto(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   if (ADDON_UNLIKELY(info.Length() < 3)) {
     ThrowTypeError(isolate, "digestInto requires (state, out, offset)");
     return;
@@ -310,7 +310,7 @@ static void FastDigestInto(
 /* ── digestToPool ────────────────────────────────────────────────────────── */
 static void SlowDigestToPool(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   if (ADDON_UNLIKELY(info.Length() < 2)) {
     ThrowTypeError(isolate, "digestToPool requires (state, poolOffset)");
     return;
@@ -366,7 +366,7 @@ static void FastReset(
 
 static void SlowClone(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   HasherImpl* src = nullptr;
   if (ADDON_UNLIKELY(info.Length() < 1 || !UnwrapHasherChecked(isolate, info[0], &src))) {
     return;
@@ -391,7 +391,7 @@ static void SlowClone(const v8::FunctionCallbackInfo<v8::Value>& info) {
 
 void CreateHasherDefault(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   if (ADDON_UNLIKELY(info.Length() < 1 || !info[0]->IsInt32())) {
     ThrowTypeError(isolate, "createHasher requires algorithm id");
     return;
@@ -420,7 +420,7 @@ void CreateHasherDefault(const v8::FunctionCallbackInfo<v8::Value>& info) {
 
 void CreateHasherBound(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* ctx = static_cast<BoundContext*>(v8::External::Cast(*info.Data())->Value());
+  auto* ctx = static_cast<BoundContext*>(UnwrapExternalPtr(*info.Data()));
   auto* env = static_cast<EnvState*>(ctx->env_state);
   auto* h = static_cast<HasherImpl*>(addon_alloc_aligned64(sizeof(HasherImpl)));
   if (ADDON_UNLIKELY(h == nullptr)) {

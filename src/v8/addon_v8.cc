@@ -9,7 +9,7 @@ namespace {
 
 static void SetBytesPool(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  auto* env = static_cast<EnvState*>(UnwrapExternalPtr(*info.Data()));
   if (ADDON_UNLIKELY(info.Length() < 1 || !info[0]->IsUint8Array())) {
     ThrowTypeError(isolate, "Bytes pool must be a Uint8Array or Buffer");
     return;
@@ -47,7 +47,7 @@ static void InitModule(
   env->xxh128_out[1] = 0;
   env->xxh128_out_ref.Reset(isolate, out128);
 
-  v8::Local<v8::External> env_ext = v8::External::New(isolate, env);
+  v8::Local<v8::External> env_ext = MakeExternal(isolate, env);
   env->self_external.Reset(isolate, env_ext);
 
   node::AddEnvironmentCleanupHook(isolate, EnvState::CleanupHook, env);

@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { startMockRegistry } = require('./verify-packed-install.js');
+const { startMockRegistry, buildYarnBerryConfig } = require('./verify-packed-install.js');
 
 test('mock registry serves packuments and tarballs for scoped and unscoped packages', async (t) => {
   const mainBuf = Buffer.from('main-tarball-bytes');
@@ -38,7 +38,20 @@ test('mock registry serves packuments and tarballs for scoped and unscoped packa
   const tgzRes = await fetch(platMeta.versions['3.0.0'].dist.tarball);
   assert.equal(tgzRes.status, 200);
   assert.deepEqual(Buffer.from(await tgzRes.arrayBuffer()), platBuf);
+  assert.ok(registry.downloadedTarballs.has('xxhash-addon-linux-x64-gnu-3.0.0.tgz'));
 
   const missingRes = await fetch(`${registry.url}/nonexistent`);
   assert.equal(missingRes.status, 404);
+});
+
+test('buildYarnBerryConfig emits valid nodeLinker, registry, and cache settings', () => {
+  const cfg = buildYarnBerryConfig({
+    registryUrl: 'http://127.0.0.1:43210',
+    nodeLinker: 'pnp',
+    cacheDir: 'C:\\tmp\\yarn-cache',
+  });
+  assert.match(cfg, /^nodeLinker: pnp$/m);
+  assert.match(cfg, /npmRegistryServer: "http:\/\/127\.0\.0\.1:43210"/);
+  assert.match(cfg, /enableScripts: false/);
+  assert.match(cfg, /cacheFolder: "C:\/tmp\/yarn-cache"/);
 });

@@ -638,9 +638,71 @@ XXH_FORCE_INLINE int addon_is_ascii(const uint8_t *p, size_t len) {
 
 XXH_FORCE_INLINE size_t addon_latin1_to_utf8(
     const uint8_t *src, size_t len, uint8_t *dst) {
-  size_t i;
+  size_t i = 0;
   size_t out = 0;
-  for (i = 0; i < len; i++) {
+#if defined(ADDON_HAS_NEON)
+  while (i + 16u <= len) {
+    uint8x16_t v = vld1q_u8(src + i);
+    if ((vmaxvq_u8(v) & 0x80u) == 0u) {
+      vst1q_u8(dst + out, v);
+      out += 16u;
+      i += 16u;
+    } else if (vminvq_u8(v) >= 0x80u) {
+      uint8x16_t hi = vorrq_u8(vshrq_n_u8(v, 6), vdupq_n_u8(0xC0u));
+      uint8x16_t lo = vorrq_u8(vandq_u8(v, vdupq_n_u8(0x3Fu)), vdupq_n_u8(0x80u));
+      uint8x16x2_t pair;
+      pair.val[0] = hi;
+      pair.val[1] = lo;
+      vst2q_u8(dst + out, pair);
+      out += 32u;
+      i += 16u;
+    } else {
+      size_t end = i + 16u;
+      for (; i < end; i++) {
+        uint8_t c = src[i];
+        if (c < 0x80u) {
+          dst[out++] = c;
+        } else {
+          dst[out++] = (uint8_t)(0xC0u | (c >> 6));
+          dst[out++] = (uint8_t)(0x80u | (c & 0x3Fu));
+        }
+      }
+    }
+  }
+#elif defined(ADDON_HAS_SSE2)
+  while (i + 16u <= len) {
+    __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(src + i));
+    int mask = _mm_movemask_epi8(v);
+    if (mask == 0) {
+      _mm_storeu_si128((__m128i *)(void *)(dst + out), v);
+      out += 16u;
+      i += 16u;
+    } else if (mask == 0xFFFF) {
+      __m128i hi = _mm_or_si128(
+          _mm_and_si128(_mm_srli_epi16(v, 6), _mm_set1_epi8(0x03)),
+          _mm_set1_epi8((char)0xC0));
+      __m128i lo = _mm_or_si128(
+          _mm_and_si128(v, _mm_set1_epi8(0x3F)),
+          _mm_set1_epi8((char)0x80));
+      _mm_storeu_si128((__m128i *)(void *)(dst + out), _mm_unpacklo_epi8(hi, lo));
+      _mm_storeu_si128((__m128i *)(void *)(dst + out + 16u), _mm_unpackhi_epi8(hi, lo));
+      out += 32u;
+      i += 16u;
+    } else {
+      size_t end = i + 16u;
+      for (; i < end; i++) {
+        uint8_t c = src[i];
+        if (c < 0x80u) {
+          dst[out++] = c;
+        } else {
+          dst[out++] = (uint8_t)(0xC0u | (c >> 6));
+          dst[out++] = (uint8_t)(0x80u | (c & 0x3Fu));
+        }
+      }
+    }
+  }
+#endif
+  for (; i < len; i++) {
     uint8_t c = src[i];
     if (c < 0x80u) {
       dst[out++] = c;

@@ -11,24 +11,51 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux x64
           - os: ubuntu-latest
             node_version: 20
           - os: ubuntu-latest
             node_version: 22
           - os: ubuntu-latest
             node_version: 24
+            verify_all_pms: true
+          - os: ubuntu-latest
+            node_version: 26
+            verify_all_pms: true
+          # Linux ARM64
+          - os: ubuntu-24.04-arm
+            node_version: 20
+          - os: ubuntu-24.04-arm
+            node_version: 22
+          - os: ubuntu-24.04-arm
+            node_version: 24
+            verify_all_pms: true
+          - os: ubuntu-24.04-arm
+            node_version: 26
+            verify_all_pms: true
+          # macOS ARM64
           - os: macos-latest
             node_version: 20
           - os: macos-latest
             node_version: 22
           - os: macos-latest
             node_version: 24
+            verify_all_pms: true
+          - os: macos-latest
+            node_version: 26
+            verify_all_pms: true
+          # macOS x64
           - os: macos-15-intel
             node_version: 20
           - os: macos-15-intel
             node_version: 22
           - os: macos-15-intel
             node_version: 24
+            verify_all_pms: true
+          - os: macos-15-intel
+            node_version: 26
+            verify_all_pms: true
+          # Windows x64 (ClangCL + MSVC fallback)
           - os: windows-2022
             node_version: 20
             use_clang_cl: '1'
@@ -41,10 +68,39 @@ jobs:
             node_version: 24
             use_clang_cl: '1'
             label: 'ClangCL'
+            verify_all_pms: true
+          - os: windows-latest
+            node_version: 26
+            use_clang_cl: '1'
+            label: 'ClangCL'
+            verify_all_pms: true
           - os: windows-latest
             node_version: 24
             use_clang_cl: '0'
             label: 'MSVC fallback'
+          - os: windows-latest
+            node_version: 26
+            use_clang_cl: '0'
+            label: 'MSVC fallback'
+          # Windows ARM64 (ClangCL)
+          - os: windows-11-arm
+            node_version: 20
+            use_clang_cl: '1'
+            label: 'ClangCL'
+          - os: windows-11-arm
+            node_version: 22
+            use_clang_cl: '1'
+            label: 'ClangCL'
+          - os: windows-11-arm
+            node_version: 24
+            use_clang_cl: '1'
+            label: 'ClangCL'
+            verify_all_pms: true
+          - os: windows-11-arm
+            node_version: 26
+            use_clang_cl: '1'
+            label: 'ClangCL'
+            verify_all_pms: true
     name: Node ${{ matrix.node_version }} on ${{ matrix.os }}${{ matrix.label && format(' ({0})', matrix.label) || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +140,7 @@ jobs:
         run: npm test
       - name: Run release & build script unit tests
         run: npm run test:scripts
-      - name: Package and Install with --ignore-scripts
+      - name: Package and Install with npm (--ignore-scripts)
         shell: bash
         run: |
           TARGET=$(node -e "
@@ -99,10 +155,22 @@ jobs:
           cp build/Release/addon-v8.node "prebuilds/$TARGET/addon-v8-$ABI.node"
           node scripts/generate-platform-packages.js --target "$TARGET"
           rm -rf ~/package_install
-          node scripts/verify-packed-install.js --target "$TARGET" --consumer-dir ~/package_install
+          node scripts/verify-packed-install.js --target "$TARGET" --pm npm --consumer-dir ~/package_install
+
+      - name: Verify install, import & usage with pnpm, Yarn v1, Yarn Berry (node-modules & PnP)
+        if: matrix.verify_all_pms == true
+        shell: bash
+        run: |
+          TARGET=$(node -e "
+            const p = process.platform, a = process.arch;
+            if (p === 'linux') console.log(p + '-' + a + '-gnu');
+            else if (p === 'darwin') console.log(p + '-' + a);
+            else if (p === 'win32') console.log(p + '-' + a + '-msvc');
+          ")
+          node scripts/verify-all-pms.js --target "$TARGET"
 
       - name: Compile and run TypeScript CommonJS and ESM consumers
-        if: matrix.os == 'ubuntu-latest' && matrix.node_version == 24
+        if: matrix.os == 'ubuntu-latest' && (matrix.node_version == 24 || matrix.node_version == 26)
         run: |
           cp test/consumer/{typed.mts,tsconfig.json} ~/package_install/
           cd ~/package_install
@@ -113,26 +181,43 @@ jobs:
           node typed.mjs
 
   verify-musl:
-    runs-on: ubuntu-latest
-    name: Alpine musl (Node 24)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: linux-x64-musl
+            node_version: 24
+          - runner: ubuntu-latest
+            target: linux-x64-musl
+            node_version: 26
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64-musl
+            node_version: 24
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64-musl
+            node_version: 26
+    name: Alpine ${{ matrix.target }} (Node ${{ matrix.node_version }})
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Build, test, and verify packed install on Alpine musl
+      - name: Build, test, and verify npm/pnpm/Yarn packed installs on Alpine musl
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c '
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${{ matrix.node_version }}-alpine" sh -c '
             set -e
             apk add --no-cache python3 make g++
             npm run build
             npm test
             ABI=$(node -p "process.versions.modules")
-            mkdir -p prebuilds/linux-x64-musl
-            cp build/Release/addon-napi.node prebuilds/linux-x64-musl/addon-napi.node
-            cp build/Release/addon-v8.node "prebuilds/linux-x64-musl/addon-v8-${ABI}.node"
+            mkdir -p "prebuilds/${{ matrix.target }}"
+            cp build/Release/addon-napi.node "prebuilds/${{ matrix.target }}/addon-napi.node"
+            cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
             rm -rf build
-            node scripts/generate-platform-packages.js --target linux-x64-musl
-            node scripts/verify-packed-install.js --target linux-x64-musl
+            node scripts/generate-platform-packages.js --target "${{ matrix.target }}"
+            node scripts/verify-packed-install.js --target "${{ matrix.target }}" --pm npm
+            node scripts/verify-all-pms.js --target "${{ matrix.target }}"
           '
 
   sanitizers:
@@ -146,6 +231,7 @@ jobs:
           - macos-15-intel
         node_version:
           - 24
+          - 26
     env:
       CC: clang
       CXX: clang++

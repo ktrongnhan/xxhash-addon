@@ -4,7 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 #include "xxhash.h"
 #ifdef XXHASH_DISPATCH
@@ -14,9 +22,21 @@
 static volatile uint64_t g_sink = 0;
 
 static double now_ns(void) {
+#ifdef _WIN32
+   static double inv_freq_ns = 0.0;
+   LARGE_INTEGER counter;
+   if (inv_freq_ns == 0.0) {
+      LARGE_INTEGER freq;
+      QueryPerformanceFrequency(&freq);
+      inv_freq_ns = 1e9 / (double)freq.QuadPart;
+   }
+   QueryPerformanceCounter(&counter);
+   return (double)counter.QuadPart * inv_freq_ns;
+#else
    struct timespec ts;
    clock_gettime(CLOCK_MONOTONIC, &ts);
    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+#endif
 }
 
 static int cmp_double(const void *a, const void *b) {

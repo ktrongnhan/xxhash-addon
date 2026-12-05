@@ -33,6 +33,7 @@ test('generates all 8 scoped platform packages with dual V8 + N-API binaries, os
     fs.writeFileSync(path.join(binDir, 'addon-v8-115.node'), `v8-115:${p.target}`);
     fs.writeFileSync(path.join(binDir, 'addon-v8-127.node'), `v8-127:${p.target}`);
     fs.writeFileSync(path.join(binDir, 'addon-v8-137.node'), `v8-137:${p.target}`);
+    fs.writeFileSync(path.join(binDir, 'addon-v8-145.node'), `v8-145:${p.target}`);
   }
 
   const generated = generatePlatformPackages({ rootDir: dir });
@@ -43,12 +44,14 @@ test('generates all 8 scoped platform packages with dual V8 + N-API binaries, os
     assert.equal(pkg.name, item.name);
     assert.equal(pkg.version, '3.0.0');
     assert.equal(pkg.main, 'index.cjs');
+    assert.equal(pkg.preferUnplugged, true);
     assert.deepEqual(pkg.files, [
       'index.cjs',
       'addon-napi.node',
       'addon-v8-115.node',
       'addon-v8-127.node',
       'addon-v8-137.node',
+      'addon-v8-145.node',
       'LICENSE',
       'LICENSE-xxHash',
     ]);

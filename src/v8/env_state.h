@@ -2,6 +2,7 @@
 #define XXHASH_ADDON_V8_ENV_STATE_H
 
 #include <node.h>
+#include <v8-version.h>
 #include <v8.h>
 
 #include <cstddef>
@@ -11,6 +12,23 @@
 #include "common/xxh_common.h"
 
 namespace xxhash_v8 {
+
+XXH_FORCE_INLINE v8::Local<v8::External> MakeExternal(
+    v8::Isolate* isolate, void* ptr) {
+#if V8_MAJOR_VERSION >= 14
+  return v8::External::New(isolate, ptr, v8::kExternalPointerTypeTagDefault);
+#else
+  return v8::External::New(isolate, ptr);
+#endif
+}
+
+XXH_FORCE_INLINE void* UnwrapExternalPtr(v8::Value* val) {
+#if V8_MAJOR_VERSION >= 14
+  return v8::External::Cast(val)->Value(v8::kExternalPointerTypeTagDefault);
+#else
+  return v8::External::Cast(val)->Value();
+#endif
+}
 
 struct EnvState;
 
@@ -185,7 +203,7 @@ struct EnvState {
   }
 
   v8::Local<v8::External> WrapBoundContext(BoundContext* ctx) {
-    v8::Local<v8::External> ext = v8::External::New(isolate, ctx);
+    v8::Local<v8::External> ext = MakeExternal(isolate, ctx);
     auto* holder = new WeakCtxHolder{this, ctx, v8::Global<v8::External>(isolate, ext)};
     holder->weak.SetWeak(holder, WeakCtxCallback, v8::WeakCallbackType::kParameter);
     ctx->weak_handle = holder;
@@ -193,7 +211,7 @@ struct EnvState {
   }
 
   v8::Local<v8::External> WrapHasher(HasherImpl* h) {
-    v8::Local<v8::External> ext = v8::External::New(isolate, h);
+    v8::Local<v8::External> ext = MakeExternal(isolate, h);
     auto* holder = new WeakHasherHolder{this, h, v8::Global<v8::External>(isolate, ext)};
     holder->weak.SetWeak(holder, WeakHasherCallback, v8::WeakCallbackType::kParameter);
     h->weak_handle = holder;

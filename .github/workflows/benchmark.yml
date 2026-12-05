@@ -13,52 +13,117 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux x86_64 - GCC
+          # Linux x86_64 - GCC (Node 20, 22, 24, 26)
+          - runner: ubuntu-latest
+            os_label: linux-x64
+            cc: gcc
+            cxx: g++
+            node_version: 20
+          - runner: ubuntu-latest
+            os_label: linux-x64
+            cc: gcc
+            cxx: g++
+            node_version: 22
           - runner: ubuntu-latest
             os_label: linux-x64
             cc: gcc
             cxx: g++
             node_version: 24
-          # Linux x86_64 - Clang
+          - runner: ubuntu-latest
+            os_label: linux-x64
+            cc: gcc
+            cxx: g++
+            node_version: 26
+          # Linux x86_64 - Clang (Node 24, 26)
           - runner: ubuntu-latest
             os_label: linux-x64
             cc: clang
             cxx: clang++
             node_version: 24
-          # Linux ARM64 - GCC
+          - runner: ubuntu-latest
+            os_label: linux-x64
+            cc: clang
+            cxx: clang++
+            node_version: 26
+          # Linux ARM64 - GCC & Clang (Node 24, 26)
           - runner: ubuntu-24.04-arm
             os_label: linux-arm64
             cc: gcc
             cxx: g++
             node_version: 24
-          # Linux ARM64 - Clang
+          - runner: ubuntu-24.04-arm
+            os_label: linux-arm64
+            cc: gcc
+            cxx: g++
+            node_version: 26
           - runner: ubuntu-24.04-arm
             os_label: linux-arm64
             cc: clang
             cxx: clang++
             node_version: 24
-          # macOS ARM64 - Clang
+          - runner: ubuntu-24.04-arm
+            os_label: linux-arm64
+            cc: clang
+            cxx: clang++
+            node_version: 26
+          # macOS ARM64 - Clang (Node 20, 22, 24, 26)
+          - runner: macos-latest
+            os_label: macos-arm64
+            cc: clang
+            cxx: clang++
+            node_version: 20
+          - runner: macos-latest
+            os_label: macos-arm64
+            cc: clang
+            cxx: clang++
+            node_version: 22
           - runner: macos-latest
             os_label: macos-arm64
             cc: clang
             cxx: clang++
             node_version: 24
-          # macOS x86_64 - Clang
+          - runner: macos-latest
+            os_label: macos-arm64
+            cc: clang
+            cxx: clang++
+            node_version: 26
+          # macOS x86_64 - Clang (Node 24, 26)
           - runner: macos-15-intel
             os_label: macos-x64
             cc: clang
             cxx: clang++
             node_version: 24
-          # Windows x86_64 - ClangCL (matches shipped release prebuilds)
+          - runner: macos-15-intel
+            os_label: macos-x64
+            cc: clang
+            cxx: clang++
+            node_version: 26
+          # Windows x86_64 - ClangCL (Node 20, 22, 24, 26)
+          - runner: windows-2022
+            os_label: win-x64
+            cc: clang-cl
+            node_version: 20
+          - runner: windows-2022
+            os_label: win-x64
+            cc: clang-cl
+            node_version: 22
           - runner: windows-latest
             os_label: win-x64
             cc: clang-cl
             node_version: 24
-          # Windows ARM64 - ClangCL (matches shipped release prebuilds)
+          - runner: windows-latest
+            os_label: win-x64
+            cc: clang-cl
+            node_version: 26
+          # Windows ARM64 - ClangCL (Node 24, 26)
           - runner: windows-11-arm
             os_label: win-arm64
             cc: clang-cl
             node_version: 24
+          - runner: windows-11-arm
+            os_label: win-arm64
+            cc: clang-cl
+            node_version: 26
 
     name: Bench ${{ matrix.os_label }} ${{ matrix.cc }} Node ${{ matrix.node_version }}
 
@@ -122,18 +187,39 @@ jobs:
           CXX: ${{ matrix.cc != 'clang-cl' && matrix.cxx || '' }}
           USE_CLANG_CL: ${{ matrix.cc == 'clang-cl' && '1' || '0' }}
 
-      - name: Run benchmark
+      - name: Verify ClangCL PlatformToolset (Windows)
+        if: matrix.cc == 'clang-cl'
+        shell: pwsh
+        run: |
+          $v8Proj = Get-Content build\addon-v8.vcxproj -Raw
+          if ($v8Proj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>') {
+            throw "Expected <PlatformToolset>ClangCL</PlatformToolset> in addon-v8.vcxproj"
+          }
+
+      - name: Run throughput benchmark (benchmark.js)
         shell: bash
         env:
           BENCHMARK_COMPILER: ${{ matrix.cc != 'clang-cl' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
           BENCHMARK_OUTPUT: benchmark-results.json
         run: node benchmark.js
 
+      - name: Run vs-crc32 & raw-C overhead comparison (bench-compare.js)
+        shell: bash
+        env:
+          CC: ${{ matrix.cc != 'clang-cl' && matrix.cc || '' }}
+          USE_CLANG_CL: ${{ matrix.cc == 'clang-cl' && '1' || '0' }}
+          BENCHMARK_OS_LABEL: ${{ matrix.os_label }}
+          BENCHMARK_COMPILER: ${{ matrix.cc != 'clang-cl' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
+          BENCH_COMPARE_OUTPUT: bench-compare-results.json
+        run: node scripts/bench-compare.js --json bench-compare-results.json
+
       - name: Upload results
         uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.os_label }}-${{ matrix.cc }}-node${{ matrix.node_version }}
-          path: benchmark-results.json
+          path: |
+            benchmark-results.json
+            bench-compare-results.json
           retention-days: 90
 
   summary:
@@ -156,8 +242,10 @@ jobs:
           path: benchmark-artifacts
           pattern: bench-*
 
-      - name: Generate summary
-        run: node benchmark-summary.js benchmark-artifacts "$GITHUB_STEP_SUMMARY" --readme README.md
+      - name: Generate throughput & vs-crc32 / raw-C summary
+        run: |
+          node benchmark-summary.js benchmark-artifacts "$GITHUB_STEP_SUMMARY" --readme README.md
+          node scripts/bench-compare-summary.js benchmark-artifacts "$GITHUB_STEP_SUMMARY"
 
       - name: Create PR to update README
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'

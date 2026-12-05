@@ -264,7 +264,7 @@ app.register(fastifyEtag, { hashFn: xxh3.hashHex });
 ## 7. Native Implementation Architecture
 
 - **Shared xxHash core (`src/common/`):** Hybrid inline (`<= 240 B`) + runtime x86 `SSE2`/`AVX2`/`AVX-512` dispatch (`> 240 B`) with thread-safe `InitOnceExecuteOnce`/`pthread_once` eager initialization, stack-staged `XXH32_update` and `XXH64_update`, 64-byte-aligned `BoundContext` (pre-derived 192 B secret) and `HasherImpl`, and NEON/SSE2/SWAR `addon_is_ascii`.
-- **V8 Fast API engine (`src/v8/`):** C++ `v8::CFunction` fast calls for Node 20/22/24, zero-copy `FastOneByteString` + SIMD ASCII validation, `WriteOneByteV2` fast slow-string path for `ConsString`/`SlicedString`/`hashHex`, `node::AddEnvironmentCleanupHook` for LeakSanitizer-clean teardown, and C-pinned 8 KiB output pool.
+- **V8 Fast API engine (`src/v8/`):** C++ `v8::CFunction` fast calls for Node 20/22/24/26, zero-copy `FastOneByteString` + SIMD ASCII validation, `WriteOneByteV2` fast slow-string path for `ConsString`/`SlicedString`/`hashHex`, `node::AddEnvironmentCleanupHook` for LeakSanitizer-clean teardown, and C-pinned 8 KiB output pool.
 - **Pure-C99 Node-API v8 fallback (`src/napi/`):** Zero stack canaries on the binary hot path (`napi_get_buffer_info` 1-call fast path), bound `void* data` contexts with per-function finalizers, growable 4 KB → 192 KB string scratch, and `napi_set_instance_data` cleanup.
 
 ---
