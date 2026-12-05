@@ -29,7 +29,7 @@ static inline napi_value xxh3_one_int(napi_env env, napi_callback_info info,
          napi_throw_type_error(env, NULL, "Expected input argument");
          return NULL;
       }
-      if (!addon_get_bound_cfg(env, args[0], &data)) return NULL;
+      if (!addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH3, &data)) return NULL;
       if (!addon_extract_hash_input(env, args[1], &slice)) return NULL;
       sum = xxh3_compute_bound(slice.ptr, slice.len, (XXH3SharedConfig *)data);
    } else {
@@ -63,7 +63,7 @@ static inline napi_value xxh3_one_hex(napi_env env, napi_callback_info info,
          napi_throw_type_error(env, NULL, "Expected input argument");
          return NULL;
       }
-      if (!addon_get_bound_cfg(env, args[0], &data)) return NULL;
+      if (!addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH3, &data)) return NULL;
       if (!addon_extract_hash_input(env, args[1], &slice)) return NULL;
       sum = xxh3_compute_bound(slice.ptr, slice.len, (XXH3SharedConfig *)data);
    } else {
@@ -98,7 +98,9 @@ static inline napi_value xxh3_one_into(napi_env env, napi_callback_info info,
       napi_throw_type_error(env, NULL, "Expected input and output arguments");
       return NULL;
    }
-   if (bound && !addon_get_bound_cfg(env, args[0], &data)) return NULL;
+   if (bound && !addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH3, &data)) {
+      return NULL;
+   }
 
    if (!addon_extract_hash_input(env, args[base], &slice)) return NULL;
    sum = bound ? xxh3_compute_bound(slice.ptr, slice.len,
@@ -258,7 +260,9 @@ static napi_value xxh3_bound_create_hasher(napi_env env,
    if (napi_get_cb_info(env, info, &argc, &arg, NULL, NULL) != napi_ok) {
       return NULL;
    }
-   if (argc < 1 || !addon_get_bound_cfg(env, arg, &data)) return NULL;
+   if (argc < 1 || !addon_get_bound_cfg(env, arg, CFG_MAGIC_XXH3, &data)) {
+      return NULL;
+   }
    return xxh3_shared_create_hasher(env, (XXH3SharedConfig *)data,
                                     ALGO_MAGIC_XXH3, 0);
 }
@@ -273,11 +277,11 @@ static napi_value xxh3_wrap_cfg(napi_env env, XXH3SharedConfig *cfg) {
 }
 
 static napi_value xxh3_with_seed(napi_env env, napi_callback_info info) {
-   return xxh3_wrap_cfg(env, xxh3_alloc_seed_cfg(env, info));
+   return xxh3_wrap_cfg(env, xxh3_alloc_seed_cfg(env, info, CFG_MAGIC_XXH3));
 }
 
 static napi_value xxh3_with_secret(napi_env env, napi_callback_info info) {
-   return xxh3_wrap_cfg(env, xxh3_alloc_secret_cfg(env, info));
+   return xxh3_wrap_cfg(env, xxh3_alloc_secret_cfg(env, info, CFG_MAGIC_XXH3));
 }
 
 int init_xxh3(napi_env env, napi_value exports, AddonGlobals *globals) {

@@ -39,7 +39,7 @@ static inline napi_value xxh128_one_int(napi_env env, napi_callback_info info,
          napi_throw_type_error(env, NULL, "Expected input argument");
          return NULL;
       }
-      if (!addon_get_bound_cfg(env, args[0], &data)) return NULL;
+      if (!addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH128, &data)) return NULL;
       if (!addon_extract_hash_input(env, args[1], &slice)) return NULL;
       sum = xxh128_compute_bound(slice.ptr, slice.len,
                                  (XXH3SharedConfig *)data);
@@ -73,7 +73,7 @@ static inline napi_value xxh128_one_hex(napi_env env, napi_callback_info info,
          napi_throw_type_error(env, NULL, "Expected input argument");
          return NULL;
       }
-      if (!addon_get_bound_cfg(env, args[0], &data)) return NULL;
+      if (!addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH128, &data)) return NULL;
       if (!addon_extract_hash_input(env, args[1], &slice)) return NULL;
       sum = xxh128_compute_bound(slice.ptr, slice.len,
                                  (XXH3SharedConfig *)data);
@@ -109,7 +109,9 @@ static inline napi_value xxh128_one_into(napi_env env, napi_callback_info info,
       napi_throw_type_error(env, NULL, "Expected input and output arguments");
       return NULL;
    }
-   if (bound && !addon_get_bound_cfg(env, args[0], &data)) return NULL;
+   if (bound && !addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH128, &data)) {
+      return NULL;
+   }
 
    if (!addon_extract_hash_input(env, args[base], &slice)) return NULL;
    sum = bound ? xxh128_compute_bound(slice.ptr, slice.len,
@@ -264,7 +266,9 @@ static napi_value xxh128_bound_create_hasher(napi_env env,
    if (napi_get_cb_info(env, info, &argc, &arg, NULL, NULL) != napi_ok) {
       return NULL;
    }
-   if (argc < 1 || !addon_get_bound_cfg(env, arg, &data)) return NULL;
+   if (argc < 1 || !addon_get_bound_cfg(env, arg, CFG_MAGIC_XXH128, &data)) {
+      return NULL;
+   }
    return xxh3_shared_create_hasher(env, (XXH3SharedConfig *)data,
                                     ALGO_MAGIC_XXH128, 1);
 }
@@ -279,11 +283,13 @@ static napi_value xxh128_wrap_cfg(napi_env env, XXH3SharedConfig *cfg) {
 }
 
 static napi_value xxh128_with_seed(napi_env env, napi_callback_info info) {
-   return xxh128_wrap_cfg(env, xxh3_alloc_seed_cfg(env, info));
+   return xxh128_wrap_cfg(env,
+                          xxh3_alloc_seed_cfg(env, info, CFG_MAGIC_XXH128));
 }
 
 static napi_value xxh128_with_secret(napi_env env, napi_callback_info info) {
-   return xxh128_wrap_cfg(env, xxh3_alloc_secret_cfg(env, info));
+   return xxh128_wrap_cfg(env,
+                          xxh3_alloc_secret_cfg(env, info, CFG_MAGIC_XXH128));
 }
 
 int init_xxh128(napi_env env, napi_value exports, AddonGlobals *globals) {

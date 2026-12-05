@@ -262,15 +262,7 @@ jobs:
         run: |
           rm -rf build
           node scripts/generate-platform-packages.js
-          npm pack
-          (cd "npm/${{ matrix.target }}" && npm pack)
-          mkdir -p ~/verify_install
-          cp xxhash-addon-*.tgz "npm/${{ matrix.target }}"/*.tgz test/consumer/imports.mjs xxhash-addon.test.js ~/verify_install/
-          cd ~/verify_install
-          npm init -y
-          npm install --ignore-scripts ./*.tgz
-          node imports.mjs
-          XXHASH_ADDON_ENTRY=xxhash-addon NODE_PATH="$PWD/node_modules" node xxhash-addon.test.js
+          node scripts/verify-packed-install.js --target "${{ matrix.target }}"
 
   verify-musl:
     needs: [prebuild, prebuild-musl]
@@ -307,15 +299,7 @@ jobs:
             set -e
             rm -rf build
             node scripts/generate-platform-packages.js
-            npm pack
-            (cd npm/${{ matrix.target }} && npm pack)
-            mkdir -p /tmp/verify_install
-            cp xxhash-addon-*.tgz npm/${{ matrix.target }}/*.tgz test/consumer/imports.mjs xxhash-addon.test.js /tmp/verify_install/
-            cd /tmp/verify_install
-            npm init -y
-            npm install --ignore-scripts ./*.tgz
-            node imports.mjs
-            XXHASH_ADDON_ENTRY=xxhash-addon NODE_PATH=/tmp/verify_install/node_modules node xxhash-addon.test.js
+            node scripts/verify-packed-install.js --target ${{ matrix.target }}
           "
 
   # ─── Stage 5: Publish (resumable, platform packages verified before main) ─
@@ -376,25 +360,40 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Create git tag
+      - name: Create git tag (idempotent)
         if: ${{ !inputs.dry_run }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$RELEASE_VERSION" -m "Release v$RELEASE_VERSION"
-          git push origin "v$RELEASE_VERSION"
+          TAG="v$RELEASE_VERSION"
+          HEAD_SHA=$(git rev-parse HEAD)
+          REMOTE_TAG_SHA=$(git ls-remote --tags origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | tail -n 1 | awk '{print $1}')
+          if [ -n "$REMOTE_TAG_SHA" ]; then
+            if [ "$REMOTE_TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Remote tag $TAG already exists at $REMOTE_TAG_SHA, expected $HEAD_SHA"
+              exit 1
+            fi
+            echo "Tag $TAG already exists on origin at $HEAD_SHA; skipping tag creation."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -fa "$TAG" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (idempotent)
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const text = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
-          const section = text.split(`## v${process.env.RELEASE_VERSION}\n`)[1].split(/^## /m)[0];
-          fs.writeFileSync(process.env.RUNNER_TEMP + '/release-notes.md', section.trim() + '\n');
-          NODE
-          gh release create "v$RELEASE_VERSION" \
-            --title "v$RELEASE_VERSION" --verify-tag \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
+          if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+            echo "GitHub Release v$RELEASE_VERSION already exists; skipping creation."
+          else
+            node <<'NODE'
+            const fs = require('node:fs');
+            const text = fs.readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n');
+            const section = text.split(`## v${process.env.RELEASE_VERSION}\n`)[1].split(/^## /m)[0];
+            fs.writeFileSync(process.env.RUNNER_TEMP + '/release-notes.md', section.trim() + '\n');
+            NODE
+            gh release create "v$RELEASE_VERSION" \
+              --title "v$RELEASE_VERSION" --verify-tag \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

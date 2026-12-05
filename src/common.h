@@ -9,11 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Magic IDs stored as first field of every native Hasher struct for fast unwrap */
+/* Disjoint magic IDs stored as first field of every wrapped native struct */
 #define ALGO_MAGIC_XXH32 0x58333201u
 #define ALGO_MAGIC_XXH64 0x58363402u
 #define ALGO_MAGIC_XXH3 0x58330003u
 #define ALGO_MAGIC_XXH128 0x58313204u
+
+#define CFG_MAGIC_XXH32 0x43333211u
+#define CFG_MAGIC_XXH64 0x43363412u
+#define CFG_MAGIC_XXH3 0x43330013u
+#define CFG_MAGIC_XXH128 0x43313214u
 
 typedef struct {
    uint32_t magic;
@@ -209,14 +214,17 @@ static inline int addon_unwrap_hasher(napi_env env, napi_value jsthis,
    return 1;
 }
 
-/* Unwrap a native config pointer passed via private napi_external */
-static inline int addon_get_bound_cfg(napi_env env, napi_value ext_val,
+/* Unwrap a native config pointer and verify algorithm ownership via magic ID */
+static inline int addon_get_bound_cfg(napi_env env, napi_value handle_val,
+                                      uint32_t expected_magic,
                                       void **out_cfg) {
-   if (napi_get_value_external(env, ext_val, out_cfg) != napi_ok ||
-       *out_cfg == NULL) {
+   void *ptr = NULL;
+   if (napi_unwrap(env, handle_val, &ptr) != napi_ok || ptr == NULL ||
+       ((const HasherHeader *)ptr)->magic != expected_magic) {
       napi_throw_type_error(env, NULL, "Invalid bound config");
       return 0;
    }
+   *out_cfg = ptr;
    return 1;
 }
 

@@ -146,8 +146,9 @@ Accepted inputs for `hash*()` and `Hasher.prototype.update()`:
     - `buf.toString('hex') === hex`
     - For `xxh32`: `Number.parseInt(hex, 16) === int`
     - For `xxh64`, `xxh3`, `xxh128`: `BigInt('0x' + hex) === int`
-- **Zero-allocation write (`hashInto(input, out, offset = 0)`, `digestInto(out, offset = 0)`):**
-  - Writes `byteLength` canonical big-endian bytes into `out` starting at byte index `offset`, and returns `out`.
+- **Caller-buffer write (`hashInto(input, out, offset = 0)`, `digestInto(out, offset = 0)`):**
+  - Writes `byteLength` canonical big-endian bytes into `out` starting at byte index `offset` with **zero output allocation**, and returns `out`.
+  - For binary inputs (`Buffer`, `Uint8Array`, `ArrayBufferView`, `ArrayBuffer`, `SharedArrayBuffer`) and short strings (`<= 96` UTF-16 code units), `hashInto()` performs zero heap allocations total. Longer strings (`> 96` UTF-16 code units) allocate a temporary UTF-8 `Buffer` internally for `simdutf` conversion before hashing.
   - Validation:
     - `out` must be a `Uint8Array` (which includes `Buffer`); otherwise throws `TypeError`.
     - Detached backing buffer throws `TypeError`.
@@ -163,9 +164,11 @@ Accepted inputs for `hash*()` and `Hasher.prototype.update()`:
   - Any other type throws `TypeError`.
 - **`xxh3.withSecret(secret, seed?)` and `xxh128.withSecret(secret, seed?)`:**
   - `secret` must be a `BinaryInput` (`TypeError` otherwise; strings are NOT accepted as secrets) with `byteLength >= 136` (`XXH3_SECRET_SIZE_MIN`; `RangeError` otherwise).
-  - Secret bytes are **copied** into native memory owned by the returned `HashFunction` (and ref-counted or copied into any `Hasher` it creates). Mutating the caller's `secret` buffer afterwards has no effect.
-  - When `seed === undefined`: uses `XXH3_64bits_withSecret` / `XXH3_128bits_withSecret` (and `XXH3_*_reset_withSecret`).
+  - Secret bytes are **copied** into native memory owned by the returned `HashFunction` (and ref-counted into any `Hasher` it creates). Mutating the caller's `secret` buffer afterwards has no effect.
+  - When `seed === undefined`: uses `XXH3_64bits_withSecret` / `XXH3_128bits_withSecret` (and `XXH3_*_reset_withSecret`). The custom `secret` affects all input lengths.
   - When `seed !== undefined`: validates `seed` with the `Seed64` rules above and uses `XXH3_64bits_withSecretandSeed` / `XXH3_128bits_withSecretandSeed` (and `XXH3_*_reset_withSecretandSeed`).
+    - **Important upstream XXH3 behavior:** per `xxHash`'s `withSecretandSeed` contract, inputs `<= 240` bytes use **only `seed`** (with the default secret — changing `secret` has no effect on inputs `<= 240` bytes), while inputs `> 240` bytes use **only `secret`** (changing `seed` has no effect on inputs `> 240` bytes). If you want `secret` to affect short inputs (`<= 240` bytes), omit `seed` (`withSecret(secret)`).
+  - Note: `xxHash` is a **non-cryptographic** hash function; custom secrets are intended for domain separation / hash-flooding mitigation, not cryptographic authentication (MAC/HMAC).
 
 ### 4.5 Streaming `Hasher<T>`
 - `createHasher()` allocates a native `XXH*_state_t` initialized with the parent `HashFunction`'s bound seed/secret.
@@ -203,9 +206,9 @@ const bloomHash = xxh64.withSeed(1337);
 const h = bloomHash.hash('item-1');
 
 const keyed = xxh3.withSecret(secretBytes);
-const macLike = keyed.hashHex(payload);
+const keyedDigest = keyed.hashHex(payload); // non-cryptographic keyed digest
 
-// 3. Zero-allocation canonical bytes into a reusable slab
+// 3. Zero-output-allocation canonical bytes into a reusable slab
 const slab = new Uint8Array(1024);
 xxh128.hashInto(chunk, slab, 16);
 

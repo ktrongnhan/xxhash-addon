@@ -111,7 +111,7 @@ const int64 = xxh3.hash('hello there');        // bigint (uint64)
 const hex = xxh3.hashHex('hello there');       // 16-char lowercase canonical hex
 const bytes = xxh3.hashBytes('hello there');   // 8-byte canonical big-endian Buffer
 
-// 2. Zero-allocation write into a caller-owned Uint8Array / Buffer
+// 2. Write canonical bytes directly into a caller-owned Uint8Array / Buffer (no output allocation)
 const slab = new Uint8Array(64);
 xxh128.hashInto('hello there', slab, 16);
 

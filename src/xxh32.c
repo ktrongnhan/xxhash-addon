@@ -2,6 +2,7 @@
 #include "xxh_include.h"
 
 typedef struct {
+   HasherHeader header;
    uint32_t refcount;
    XXH32_hash_t seed;
 } XXH32Config;
@@ -47,7 +48,7 @@ static inline napi_value xxh32_one_int(napi_env env, napi_callback_info info,
          napi_throw_type_error(env, NULL, "Expected input argument");
          return NULL;
       }
-      if (!addon_get_bound_cfg(env, args[0], &data)) return NULL;
+      if (!addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH32, &data)) return NULL;
       if (!addon_extract_hash_input(env, args[1], &slice)) return NULL;
       sum = XXH32(slice.ptr, slice.len, ((const XXH32Config *)data)->seed);
    } else {
@@ -81,7 +82,7 @@ static inline napi_value xxh32_one_hex(napi_env env, napi_callback_info info,
          napi_throw_type_error(env, NULL, "Expected input argument");
          return NULL;
       }
-      if (!addon_get_bound_cfg(env, args[0], &data)) return NULL;
+      if (!addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH32, &data)) return NULL;
       if (!addon_extract_hash_input(env, args[1], &slice)) return NULL;
       sum = XXH32(slice.ptr, slice.len, ((const XXH32Config *)data)->seed);
    } else {
@@ -116,7 +117,9 @@ static inline napi_value xxh32_one_into(napi_env env, napi_callback_info info,
       napi_throw_type_error(env, NULL, "Expected input and output arguments");
       return NULL;
    }
-   if (seeded && !addon_get_bound_cfg(env, args[0], &data)) return NULL;
+   if (seeded && !addon_get_bound_cfg(env, args[0], CFG_MAGIC_XXH32, &data)) {
+      return NULL;
+   }
 
    /* Extract and hash input BEFORE acquiring out_ptr so no JS can invalidate out_ptr */
    if (!addon_extract_hash_input(env, args[base], &slice)) return NULL;
@@ -335,7 +338,9 @@ static napi_value xxh32_seeded_create_hasher(napi_env env,
    if (napi_get_cb_info(env, info, &argc, &arg, NULL, NULL) != napi_ok) {
       return NULL;
    }
-   if (argc < 1 || !addon_get_bound_cfg(env, arg, &data)) return NULL;
+   if (argc < 1 || !addon_get_bound_cfg(env, arg, CFG_MAGIC_XXH32, &data)) {
+      return NULL;
+   }
    return xxh32_create_hasher_impl(env, ((const XXH32Config *)data)->seed);
 }
 
@@ -360,6 +365,7 @@ static napi_value xxh32_with_seed(napi_env env, napi_callback_info info) {
       napi_throw_error(env, NULL, "Out of memory");
       return NULL;
    }
+   cfg->header.magic = CFG_MAGIC_XXH32;
    cfg->refcount = 1;
    cfg->seed = seed;
 

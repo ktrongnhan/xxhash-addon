@@ -51,6 +51,13 @@ export interface XXH3Algorithm extends HashFunction<bigint> {
   readonly name: 'xxh3';
   readonly byteLength: 8;
   withSeed(seed: Seed64): HashFunction<bigint>;
+  /**
+   * Bind a custom secret (>= 136 bytes) and optional 64-bit seed.
+   *
+   * Note: When `seed` is provided (`XXH3_64bits_withSecretandSeed`), upstream XXH3 uses
+   * only `seed` for inputs <= 240 bytes and only `secret` for inputs > 240 bytes. Omit
+   * `seed` if `secret` should affect short inputs.
+   */
   withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint>;
 }
 
@@ -58,6 +65,13 @@ export interface XXH128Algorithm extends HashFunction<bigint> {
   readonly name: 'xxh128';
   readonly byteLength: 16;
   withSeed(seed: Seed64): HashFunction<bigint>;
+  /**
+   * Bind a custom secret (>= 136 bytes) and optional 64-bit seed.
+   *
+   * Note: When `seed` is provided (`XXH3_128bits_withSecretandSeed`), upstream XXH3 uses
+   * only `seed` for inputs <= 240 bytes and only `secret` for inputs > 240 bytes. Omit
+   * `seed` if `secret` should affect short inputs.
+   */
   withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint>;
 }
 

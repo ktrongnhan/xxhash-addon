@@ -186,12 +186,14 @@ int addon_register_algorithm(napi_env env, napi_value exports,
 
 napi_value addon_create_bound_cfg(napi_env env, void *cfg, uint32_t *refcount,
                                   napi_finalize finalizer) {
-   napi_value ext = NULL;
-   if (napi_create_external(env, cfg, finalizer, NULL, &ext) != napi_ok) {
+   napi_value obj = NULL;
+   if (napi_create_object(env, &obj) != napi_ok) return NULL;
+   /* Use napi_wrap (RefTracker-backed) so Node cleans up on both GC and env teardown */
+   if (napi_wrap(env, obj, cfg, finalizer, NULL, NULL) != napi_ok) {
       return NULL;
    }
    (*refcount)++;
-   return ext;
+   return obj;
 }
 
 /* Cache Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get */

@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { Readable } = require('node:stream');
 const { Worker } = require('node:worker_threads');
 const ENTRY = process.env.XXHASH_ADDON_ENTRY || './index.cjs';
@@ -483,6 +484,35 @@ async function runTests() {
     assert.throws(() => algo.withSecret(Buffer.alloc(136), '0'), TypeError);
     // Exact minimum length (136 bytes) succeeds
     assert.equal(typeof algo.withSecret(Buffer.alloc(136)).hash('test'), 'bigint');
+  }
+
+  // Raw native binding rejects cross-algorithm or bogus bound-config handles
+  {
+    const loadBinding = require(path.join(path.dirname(require.resolve(ENTRY)), 'lib', 'load-binding.cjs'));
+    const raw = loadBinding();
+    const handles = {
+      xxh32: raw.xxh32.withSeed(1),
+      xxh64: raw.xxh64.withSeed(1n),
+      xxh3: raw.xxh3.withSeed(1n),
+      xxh128: raw.xxh128.withSeed(1n),
+    };
+    const out16 = new Uint8Array(16);
+    const hasherObj = xxh3.createHasher();
+    for (const targetName of ['xxh32', 'xxh64', 'xxh3', 'xxh128']) {
+      const target = raw[targetName];
+      const badHandles = [null, undefined, {}, 42, hasherObj];
+      for (const otherName of ['xxh32', 'xxh64', 'xxh3', 'xxh128']) {
+        if (otherName !== targetName) badHandles.push(handles[otherName]);
+      }
+      for (const bad of badHandles) {
+        assert.throws(() => target.boundHash(bad, 'abc'), TypeError);
+        assert.throws(() => target.boundHashHex(bad, 'abc'), TypeError);
+        assert.throws(() => target.boundHashInto(bad, 'abc', out16), TypeError);
+        assert.throws(() => target.boundCreateHasher(bad), TypeError);
+      }
+      // Config handle also rejected as a Hasher receiver
+      assert.throws(() => target.Hasher.prototype.update.call(handles[targetName], 'abc'), TypeError);
+    }
   }
 
   // ── 9. worker_threads safety ──

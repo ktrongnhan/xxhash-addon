@@ -16,6 +16,7 @@ enum {
 #pragma warning(disable : 4200)
 #endif
 typedef struct {
+   HasherHeader header;
    uint32_t refcount;
    uint8_t mode;
    uint8_t secret_ready; /* 0 for lazy MODE_SEED until first >240B call or createHasher() */
@@ -62,7 +63,8 @@ static void xxh3_shared_hasher_finalizer(napi_env env, void *data, void *hint) {
 }
 
 static inline XXH3SharedConfig *xxh3_alloc_seed_cfg(napi_env env,
-                                                    napi_callback_info info) {
+                                                    napi_callback_info info,
+                                                    uint32_t cfg_magic) {
    size_t argc = 1;
    napi_value arg = NULL;
    uint64_t seed = 0;
@@ -84,6 +86,7 @@ static inline XXH3SharedConfig *xxh3_alloc_seed_cfg(napi_env env,
       napi_throw_error(env, NULL, "Out of memory");
       return NULL;
    }
+   cfg->header.magic = cfg_magic;
    cfg->refcount = 1;
    cfg->mode = XXH3_MODE_SEED;
    cfg->secret_ready = 0;
@@ -93,7 +96,8 @@ static inline XXH3SharedConfig *xxh3_alloc_seed_cfg(napi_env env,
 }
 
 static inline XXH3SharedConfig *xxh3_alloc_secret_cfg(napi_env env,
-                                                      napi_callback_info info) {
+                                                      napi_callback_info info,
+                                                      uint32_t cfg_magic) {
    size_t argc = 2;
    napi_value args[2];
    BinarySlice secret;
@@ -128,6 +132,7 @@ static inline XXH3SharedConfig *xxh3_alloc_secret_cfg(napi_env env,
       napi_throw_error(env, NULL, "Out of memory");
       return NULL;
    }
+   cfg->header.magic = cfg_magic;
    cfg->refcount = 1;
    cfg->mode = has_seed ? XXH3_MODE_SECRET_SEED : XXH3_MODE_SECRET;
    cfg->secret_ready = 1;
