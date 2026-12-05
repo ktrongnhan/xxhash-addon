@@ -6,6 +6,7 @@ const { allocUnsafe, from: bufferFrom } = Buffer;
 const isView = ArrayBuffer.isView;
 
 const IS_V8_ENGINE = binding.engine === 'v8';
+const V8_U64_VIA_OUT = IS_V8_ENGINE && binding.u64ViaOut === true;
 const xxh128Out = IS_V8_ENGINE ? binding.xxh128Out : null;
 
 // Algorithm IDs matching AddonAlgo enum in src/common/xxh_common.h
@@ -157,7 +158,13 @@ class Hasher {
     const state = this[HASHER_STATE];
     if (state === undefined) throw new TypeError('Invalid Hasher receiver');
     const algo = this[HASHER_ALGO];
-    if (algo === ALGO_XXH3 || algo === ALGO_XXH64) return hasherDigest64(state);
+    if (algo === ALGO_XXH3 || algo === ALGO_XXH64) {
+      if (V8_U64_VIA_OUT) {
+        hasherDigest64(state);
+        return xxh128Out[0];
+      }
+      return hasherDigest64(state);
+    }
     if (algo === ALGO_XXH32) return hasherDigest32(state);
     if (IS_V8_ENGINE) {
       hasherDigest128(state);
@@ -242,6 +249,15 @@ function buildHashFunctionV8(name, algoId, byteLength, bundle, isDefault) {
         hashBin(input);
       }
       return (xxh128Out[1] << 64n) | xxh128Out[0];
+    };
+  } else if (V8_U64_VIA_OUT && (algoId === ALGO_XXH3 || algoId === ALGO_XXH64)) {
+    hash = function hash(input) {
+      if (typeof input === 'string') {
+        hashStr(input);
+      } else {
+        hashBin(input);
+      }
+      return xxh128Out[0];
     };
   } else if (hashView) {
     hash = function hash(input) {

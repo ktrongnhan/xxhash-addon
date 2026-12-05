@@ -510,7 +510,10 @@ DEFINE_ONESHOT_FAMILY(xxh128_secret, XXH128_hash_t, 16u, calc_xxh128_secret, nap
 DEFINE_ONESHOT_FAMILY(xxh128_secseed, XXH128_hash_t, 16u, calc_xxh128_secseed, napi_ret_u128, napi_ret_hex128, addon_write_canonical128, 1)
 
 /* =========================================================================
- * Hasher callbacks (single monomorphic HasherImpl wrapped in napi_external)
+ * Hasher callbacks (single monomorphic HasherImpl wrapped via napi_wrap)
+ * Uses napi_create_object + napi_wrap (env->reflist) instead of
+ * napi_create_external so Node.js deterministically releases the wrapper
+ * reference on environment teardown with zero LeakSanitizer leaks.
  * ========================================================================= */
 static void napi_hasher_finalizer(napi_env env, void *data, void *hint) {
   (void)env;
@@ -525,7 +528,7 @@ static void napi_bound_ctx_finalizer(napi_env env, void *data, void *hint) {
 XXH_FORCE_INLINE int unwrap_hasher(napi_env env, napi_value val, HasherImpl **out) {
   void *raw = NULL;
   HasherImpl *h;
-  if (ADDON_UNLIKELY(napi_get_value_external(env, val, &raw) != napi_ok || raw == NULL)) {
+  if (ADDON_UNLIKELY(napi_unwrap(env, val, &raw) != napi_ok || raw == NULL)) {
     napi_throw_type_error(env, NULL, kInvalidHasherErr);
     return 0;
   }
@@ -539,13 +542,14 @@ XXH_FORCE_INLINE int unwrap_hasher(napi_env env, napi_value val, HasherImpl **ou
 }
 
 static napi_value wrap_hasher(napi_env env, NapiEnvState *st, HasherImpl *h) {
-  napi_value ext = NULL;
+  napi_value obj = NULL;
   napi_env_track_hasher(st, h);
-  if (napi_create_external(env, h, napi_hasher_finalizer, st, &ext) != napi_ok) {
+  if (napi_create_object(env, &obj) != napi_ok ||
+      napi_wrap(env, obj, h, napi_hasher_finalizer, st, NULL) != napi_ok) {
     napi_env_destroy_hasher(st, h);
     return NULL;
   }
-  return ext;
+  return obj;
 }
 
 static napi_value cb_create_hasher_default(napi_env env, napi_callback_info info) {

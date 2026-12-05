@@ -70,6 +70,16 @@ jobs:
         run: npm run build
         env:
           USE_CLANG_CL: ${{ matrix.use_clang_cl || '0' }}
+      - name: Verify ClangCL PlatformToolset in generated vcxproj
+        if: startsWith(matrix.os, 'windows') && matrix.use_clang_cl == '1'
+        shell: pwsh
+        run: |
+          $v8Proj = Get-Content build\addon-v8.vcxproj -Raw
+          $napiProj = Get-Content build\addon-napi.vcxproj -Raw
+          if ($v8Proj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>' -or $napiProj -notmatch '<PlatformToolset>ClangCL</PlatformToolset>') {
+            throw "Expected <PlatformToolset>ClangCL</PlatformToolset> in generated vcxproj files"
+          }
+          Write-Host "Verified ClangCL PlatformToolset in both addon-v8.vcxproj and addon-napi.vcxproj"
       - name: Run test suite (V8 Fast API + XXHASH_FORCE_NAPI=1)
         run: npm test
       - name: Run release & build script unit tests

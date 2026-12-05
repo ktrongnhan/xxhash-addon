@@ -154,15 +154,32 @@ static void SlowDigest64(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
   uint64_t digest = (h->algo == ADDON_ALGO_XXH3) ? XXH3_64bits_digest(&h->state.s3)
                                                  : XXH64_digest(&h->state.s64);
+#if ADDON_V8_U64_VIA_OUT
+  auto* env = static_cast<EnvState*>(v8::External::Cast(*info.Data())->Value());
+  env->xxh128_out[0] = digest;
+#else
   info.GetReturnValue().Set(v8::BigInt::NewFromUnsigned(isolate, digest));
+#endif
 }
 
+#if ADDON_V8_U64_VIA_OUT
+static void FastDigest64(
+    v8::Local<v8::Value> /*receiver*/,
+    v8::Local<v8::Value> ext_val,
+    v8::FastApiCallbackOptions& options) {
+  auto* env = static_cast<EnvState*>(FastOptionsExternalPtr(options));
+  HasherImpl* h = UnwrapHasherFast(ext_val);
+  env->xxh128_out[0] = (h->algo == ADDON_ALGO_XXH3) ? XXH3_64bits_digest(&h->state.s3)
+                                                    : XXH64_digest(&h->state.s64);
+}
+#else
 static uint64_t FastDigest64(
     v8::Local<v8::Value> /*receiver*/, v8::Local<v8::Value> ext_val) {
   HasherImpl* h = UnwrapHasherFast(ext_val);
   return (h->algo == ADDON_ALGO_XXH3) ? XXH3_64bits_digest(&h->state.s3)
                                       : XXH64_digest(&h->state.s64);
 }
+#endif
 
 static void SlowDigest128(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
@@ -281,7 +298,7 @@ static void FastDigestInto(
   if (ADDON_UNLIKELY(
           out_len == 0u ||
           !out.getStorageIfAligned(&out_base) ||
-          offset_d < 0.0 || offset_d > static_cast<double>(out_len) ||
+          !(offset_d >= 0.0 && offset_d <= static_cast<double>(out_len)) ||
           out_len - static_cast<size_t>(offset_d) < req)) {
     options.fallback = true;
     return;
@@ -431,8 +448,12 @@ v8::Local<v8::Object> CreateHasherOps(
   static const v8::CFunction kFastUpdateBin = v8::CFunction::Make(FastUpdateBin);
   static const v8::CFunction kFastUpdateStr = v8::CFunction::Make(FastUpdateStr);
   static const v8::CFunction kFastDigest32 = v8::CFunction::Make(FastDigest32);
+#if ADDON_V8_U64_VIA_OUT
+  static const v8::CFunction kFastDigest64 = v8::CFunction::Make(FastDigest64);
+#else
   static const v8::CFunction kFastDigest64 = v8::CFunction::Make(
       FastDigest64, v8::CFunctionInfo::Int64Representation::kBigInt);
+#endif
   static const v8::CFunction kFastDigest128 = v8::CFunction::Make(FastDigest128);
   static const v8::CFunction kFastDigestInto = v8::CFunction::Make(FastDigestInto);
   static const v8::CFunction kFastDigestToPool = v8::CFunction::Make(FastDigestToPool);

@@ -15,11 +15,16 @@
 namespace xxhash_v8 {
 
 /* V8 13+ (Node 24+) removed FastApiTypedArray and FastApiCallbackOptions::fallback,
- * replacing them with direct v8::Local<v8::Value> args and direct exception throwing. */
+ * replacing them with direct v8::Local<v8::Value> args and direct exception throwing,
+ * and added Int64Representation::kBigInt for 64-bit Fast API returns.
+ * On V8 11/12 (Node 20/22), 64-bit Fast API returns are unsupported (V8 11) or
+ * truncate to IEEE Number (V8 12), so we return void and store u64 into env->xxh128_out[0]. */
 #if V8_MAJOR_VERSION >= 13
 #define ADDON_V8_FAST_V13 1
+#define ADDON_V8_U64_VIA_OUT 0
 #else
 #define ADDON_V8_FAST_V13 0
+#define ADDON_V8_U64_VIA_OUT 1
 #endif
 
 /* SFINAE helpers for smooth V8 11 / 12 / 13 compatibility */
@@ -36,17 +41,6 @@ struct HasGetContents<
     T,
     std::void_t<decltype(std::declval<T*>()->GetContents(
         std::declval<v8::MemorySpan<uint8_t>>()))>> : std::true_type {};
-
-template <typename T, typename = void>
-struct HasWriteUtf8V2 : std::false_type {};
-template <typename T>
-struct HasWriteUtf8V2<
-    T,
-    std::void_t<decltype(std::declval<const T*>()->WriteUtf8V2(
-        std::declval<v8::Isolate*>(),
-        std::declval<char*>(),
-        std::declval<size_t>(),
-        0))>> : std::true_type {};
 
 template <typename Opts>
 XXH_FORCE_INLINE void* FastOptionsExternalPtr(const Opts& options) {
@@ -233,7 +227,7 @@ XXH_FORCE_INLINE bool ExtractWritableUint8Array(
     return false;
   }
 
-  if (ADDON_UNLIKELY(offset_d < 0.0 || offset_d > static_cast<double>(blen))) {
+  if (ADDON_UNLIKELY(!(offset_d >= 0.0 && offset_d <= static_cast<double>(blen)))) {
     ThrowRangeError(isolate, "Output buffer is too small for digest at given offset");
     return false;
   }
@@ -252,40 +246,37 @@ XXH_FORCE_INLINE bool ExtractWritableUint8Array(
  * Uses stack buffer for small strings (isolated in noinline helper),
  * growable env->utf8_scratch for medium strings, and heap malloc for huge strings.
  * ========================================================================= */
-template <typename StrT>
-XXH_FORCE_INLINE size_t V8StringUtf8Length(v8::Isolate* isolate, const StrT* str) {
-  if constexpr (HasWriteUtf8V2<StrT>::value) {
-    return str->Utf8LengthV2(isolate);
-  } else {
-    return static_cast<size_t>(str->Utf8Length(isolate));
-  }
+XXH_FORCE_INLINE size_t V8StringUtf8Length(v8::Isolate* isolate, const v8::String* str) {
+#if V8_MAJOR_VERSION >= 13
+  return str->Utf8LengthV2(isolate);
+#else
+  return static_cast<size_t>(str->Utf8Length(isolate));
+#endif
 }
 
-template <typename StrT>
 XXH_FORCE_INLINE size_t V8StringWriteUtf8(
-    v8::Isolate* isolate, const StrT* str, char* dst, size_t cap) {
-  if constexpr (HasWriteUtf8V2<StrT>::value) {
-    return str->WriteUtf8V2(
-        isolate, dst, cap, v8::String::WriteFlags::kReplaceInvalidUtf8);
-  } else {
-    int written = str->WriteUtf8(
-        isolate,
-        dst,
-        static_cast<int>(cap),
-        nullptr,
-        v8::String::NO_NULL_TERMINATION | v8::String::REPLACE_INVALID_UTF8);
-    return written > 0 ? static_cast<size_t>(written) : 0u;
-  }
+    v8::Isolate* isolate, const v8::String* str, char* dst, size_t cap) {
+#if V8_MAJOR_VERSION >= 13
+  return str->WriteUtf8V2(
+      isolate, dst, cap, v8::String::WriteFlags::kReplaceInvalidUtf8);
+#else
+  int written = str->WriteUtf8(
+      isolate,
+      dst,
+      static_cast<int>(cap),
+      nullptr,
+      v8::String::NO_NULL_TERMINATION | v8::String::REPLACE_INVALID_UTF8);
+  return written > 0 ? static_cast<size_t>(written) : 0u;
+#endif
 }
 
-template <typename StrT>
 XXH_FORCE_INLINE void V8StringWriteOneByte(
-    v8::Isolate* isolate, const StrT* str, uint8_t* dst, int len) {
-  if constexpr (HasWriteUtf8V2<StrT>::value) {
-    str->WriteOneByteV2(isolate, 0u, static_cast<uint32_t>(len), dst);
-  } else {
-    str->WriteOneByte(isolate, dst, 0, len, v8::String::NO_NULL_TERMINATION);
-  }
+    v8::Isolate* isolate, const v8::String* str, uint8_t* dst, int len) {
+#if V8_MAJOR_VERSION >= 13
+  str->WriteOneByteV2(isolate, 0u, static_cast<uint32_t>(len), dst);
+#else
+  str->WriteOneByte(isolate, dst, 0, len, v8::String::NO_NULL_TERMINATION);
+#endif
 }
 
 template <typename Fn>
@@ -293,7 +284,9 @@ static ADDON_NOINLINE auto WithSlowV8StringUtf8(
     v8::Isolate* isolate,
     EnvState* env,
     v8::Local<v8::String> str,
-    Fn&& fn) {
+    Fn&& fn,
+    bool* out_failed = nullptr) {
+  if (out_failed != nullptr) *out_failed = false;
   const int utf16_len = str->Length();
   if (ADDON_UNLIKELY(utf16_len == 0)) {
     const uint8_t empty = 0;
@@ -391,6 +384,7 @@ static ADDON_NOINLINE auto WithSlowV8StringUtf8(
   uint8_t* heap_buf = static_cast<uint8_t*>(std::malloc(exact_len));
   if (ADDON_UNLIKELY(heap_buf == nullptr)) {
     ThrowRangeError(isolate, "Out of memory encoding UTF-8 string");
+    if (out_failed != nullptr) *out_failed = true;
     if constexpr (std::is_void_v<decltype(fn(heap_buf, exact_len))>) {
       return;
     } else {

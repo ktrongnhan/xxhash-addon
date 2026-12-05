@@ -57,6 +57,7 @@ static void InitModule(
   };
 
   set("engine", MakeUtf8String(isolate, "v8"));
+  set("u64ViaOut", v8::Boolean::New(isolate, ADDON_V8_U64_VIA_OUT != 0));
   set("xxh128Out", out128);
   set("setBytesPool",
       MakeFastFunction(isolate, context, SetBytesPool, nullptr, env_ext, 1));

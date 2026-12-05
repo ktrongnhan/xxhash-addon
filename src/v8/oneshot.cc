@@ -22,26 +22,41 @@ struct AlgoTraits<ADDON_ALGO_XXH32> {
   static constexpr size_t kByteLen = 4u;
   static constexpr int kHexLen = 8;
   static constexpr bool kNeedsBigIntRet = false;
+  static constexpr bool kWritesOut64 = false;
   static constexpr bool kIs128 = false;
 };
 
 template <>
 struct AlgoTraits<ADDON_ALGO_XXH64> {
   using HashType = XXH64_hash_t;
+#if ADDON_V8_U64_VIA_OUT
+  using FastRetType = void;
+  static constexpr bool kNeedsBigIntRet = false;
+  static constexpr bool kWritesOut64 = true;
+#else
   using FastRetType = uint64_t;
+  static constexpr bool kNeedsBigIntRet = true;
+  static constexpr bool kWritesOut64 = false;
+#endif
   static constexpr size_t kByteLen = 8u;
   static constexpr int kHexLen = 16;
-  static constexpr bool kNeedsBigIntRet = true;
   static constexpr bool kIs128 = false;
 };
 
 template <>
 struct AlgoTraits<ADDON_ALGO_XXH3> {
   using HashType = XXH64_hash_t;
+#if ADDON_V8_U64_VIA_OUT
+  using FastRetType = void;
+  static constexpr bool kNeedsBigIntRet = false;
+  static constexpr bool kWritesOut64 = true;
+#else
   using FastRetType = uint64_t;
+  static constexpr bool kNeedsBigIntRet = true;
+  static constexpr bool kWritesOut64 = false;
+#endif
   static constexpr size_t kByteLen = 8u;
   static constexpr int kHexLen = 16;
-  static constexpr bool kNeedsBigIntRet = true;
   static constexpr bool kIs128 = false;
 };
 
@@ -52,6 +67,7 @@ struct AlgoTraits<ADDON_ALGO_XXH128> {
   static constexpr size_t kByteLen = 16u;
   static constexpr int kHexLen = 32;
   static constexpr bool kNeedsBigIntRet = false;
+  static constexpr bool kWritesOut64 = false;
   static constexpr bool kIs128 = true;
 };
 
@@ -138,7 +154,11 @@ XXH_FORCE_INLINE void SetSlowHashReturn(
   if constexpr (A == ADDON_ALGO_XXH32) {
     info.GetReturnValue().Set(static_cast<uint32_t>(h));
   } else if constexpr (A == ADDON_ALGO_XXH64 || A == ADDON_ALGO_XXH3) {
-    info.GetReturnValue().Set(v8::BigInt::NewFromUnsigned(info.GetIsolate(), h));
+    if constexpr (AlgoTraits<A>::kWritesOut64) {
+      env->xxh128_out[0] = h;
+    } else {
+      info.GetReturnValue().Set(v8::BigInt::NewFromUnsigned(info.GetIsolate(), h));
+    }
   } else {
     env->xxh128_out[0] = h.low64;
     env->xxh128_out[1] = h.high64;
@@ -225,7 +245,7 @@ struct OneshotOps {
       if constexpr (!std::is_void_v<FastRet>) return 0;
       else return;
     }
-    if constexpr (M == ADDON_MODE_DEFAULT && !Traits::kIs128) {
+    if constexpr (M == ADDON_MODE_DEFAULT && !Traits::kIs128 && !Traits::kWritesOut64) {
       return ComputeHash<A, M>(ptr, len, nullptr);
     } else {
       EnvState* env = nullptr;
@@ -235,6 +255,8 @@ struct OneshotOps {
       if constexpr (Traits::kIs128) {
         env->xxh128_out[0] = h.low64;
         env->xxh128_out[1] = h.high64;
+      } else if constexpr (Traits::kWritesOut64) {
+        env->xxh128_out[0] = h;
       } else {
         return h;
       }
@@ -254,11 +276,16 @@ struct OneshotOps {
       return;
     }
     v8::Local<v8::String> str = info[0].As<v8::String>();
+    bool failed = false;
     HashType h = WithSlowV8StringUtf8(
-        isolate, env, str, [ctx](const uint8_t* ptr, size_t len) {
+        isolate,
+        env,
+        str,
+        [ctx](const uint8_t* ptr, size_t len) {
           return ComputeHash<A, M>(ptr, len, ctx);
-        });
-    if (ADDON_UNLIKELY(isolate->HasPendingException())) return;
+        },
+        &failed);
+    if (ADDON_UNLIKELY(failed)) return;
     SetSlowHashReturn<A>(info, env, h);
   }
 
@@ -268,7 +295,7 @@ struct OneshotOps {
       v8::FastApiCallbackOptions& options) {
     const auto* ptr = reinterpret_cast<const uint8_t*>(input.data);
     const size_t len = input.length;
-    if constexpr (M == ADDON_MODE_DEFAULT && !Traits::kIs128) {
+    if constexpr (M == ADDON_MODE_DEFAULT && !Traits::kIs128 && !Traits::kWritesOut64) {
       if (ADDON_LIKELY(addon_is_ascii(ptr, len))) {
         return ComputeHash<A, M>(ptr, len, nullptr);
       }
@@ -292,6 +319,8 @@ struct OneshotOps {
       if constexpr (Traits::kIs128) {
         env->xxh128_out[0] = h.low64;
         env->xxh128_out[1] = h.high64;
+      } else if constexpr (Traits::kWritesOut64) {
+        env->xxh128_out[0] = h;
       } else {
         return h;
       }
@@ -313,11 +342,16 @@ struct OneshotOps {
     HashType h;
     v8::Local<v8::Value> arg = info[0];
     if (arg->IsString()) {
+      bool failed = false;
       h = WithSlowV8StringUtf8(
-          isolate, env, arg.As<v8::String>(), [ctx](const uint8_t* ptr, size_t len) {
+          isolate,
+          env,
+          arg.As<v8::String>(),
+          [ctx](const uint8_t* ptr, size_t len) {
             return ComputeHash<A, M>(ptr, len, ctx);
-          });
-      if (ADDON_UNLIKELY(isolate->HasPendingException())) return;
+          },
+          &failed);
+      if (ADDON_UNLIKELY(failed)) return;
     } else {
       const uint8_t* data = nullptr;
       size_t len = 0;
@@ -409,7 +443,7 @@ struct OneshotOps {
             out_len == 0u || in_len == 0u ||
             !out.getStorageIfAligned(&out_base) ||
             !input.getStorageIfAligned(&in_ptr) ||
-            offset_d < 0.0 || offset_d > static_cast<double>(out_len) ||
+            !(offset_d >= 0.0 && offset_d <= static_cast<double>(out_len)) ||
             out_len - static_cast<size_t>(offset_d) < Traits::kByteLen)) {
       options.fallback = true;
       return;
@@ -436,11 +470,16 @@ struct OneshotOps {
             isolate, info[1], offset_d, Traits::kByteLen, env->view_scratch, &out_ptr))) {
       return;
     }
+    bool failed = false;
     HashType h = WithSlowV8StringUtf8(
-        isolate, env, info[0].As<v8::String>(), [ctx](const uint8_t* ptr, size_t len) {
+        isolate,
+        env,
+        info[0].As<v8::String>(),
+        [ctx](const uint8_t* ptr, size_t len) {
           return ComputeHash<A, M>(ptr, len, ctx);
-        });
-    if (ADDON_UNLIKELY(isolate->HasPendingException())) return;
+        },
+        &failed);
+    if (ADDON_UNLIKELY(failed)) return;
     WriteCanonical<A>(out_ptr, h);
   }
 
@@ -488,7 +527,7 @@ struct OneshotOps {
     if (ADDON_UNLIKELY(
             out_len == 0u ||
             !out.getStorageIfAligned(&out_base) ||
-            offset_d < 0.0 || offset_d > static_cast<double>(out_len) ||
+            !(offset_d >= 0.0 && offset_d <= static_cast<double>(out_len)) ||
             out_len - static_cast<size_t>(offset_d) < Traits::kByteLen)) {
       options.fallback = true;
       return;
@@ -600,11 +639,16 @@ struct OneshotOps {
       ThrowRangeError(isolate, "Internal output pool out of bounds");
       return;
     }
+    bool failed = false;
     HashType h = WithSlowV8StringUtf8(
-        isolate, env, info[0].As<v8::String>(), [ctx](const uint8_t* ptr, size_t len) {
+        isolate,
+        env,
+        info[0].As<v8::String>(),
+        [ctx](const uint8_t* ptr, size_t len) {
           return ComputeHash<A, M>(ptr, len, ctx);
-        });
-    if (ADDON_UNLIKELY(isolate->HasPendingException())) return;
+        },
+        &failed);
+    if (ADDON_UNLIKELY(failed)) return;
     WriteCanonical<A>(env->bytes_pool_ptr + off, h);
   }
 
@@ -645,14 +689,27 @@ struct OneshotOps {
       v8::Isolate* isolate,
       v8::Local<v8::Context> context,
       v8::Local<v8::Value> data_val) {
-    static const v8::CFunction kFastBin =
-        Traits::kNeedsBigIntRet
-            ? v8::CFunction::Make(FastHashBin, v8::CFunctionInfo::Int64Representation::kBigInt)
-            : v8::CFunction::Make(FastHashBin);
-    static const v8::CFunction kFastStr =
-        Traits::kNeedsBigIntRet
-            ? v8::CFunction::Make(FastHashStr, v8::CFunctionInfo::Int64Representation::kBigInt)
-            : v8::CFunction::Make(FastHashStr);
+#if ADDON_V8_FAST_V13
+    static const v8::CFunction kFastBin = []() {
+      if constexpr (Traits::kNeedsBigIntRet) {
+        return v8::CFunction::Make(
+            FastHashBin, v8::CFunctionInfo::Int64Representation::kBigInt);
+      } else {
+        return v8::CFunction::Make(FastHashBin);
+      }
+    }();
+    static const v8::CFunction kFastStr = []() {
+      if constexpr (Traits::kNeedsBigIntRet) {
+        return v8::CFunction::Make(
+            FastHashStr, v8::CFunctionInfo::Int64Representation::kBigInt);
+      } else {
+        return v8::CFunction::Make(FastHashStr);
+      }
+    }();
+#else
+    static const v8::CFunction kFastBin = v8::CFunction::Make(FastHashBin);
+    static const v8::CFunction kFastStr = v8::CFunction::Make(FastHashStr);
+#endif
     static const v8::CFunction kFastIntoBin = v8::CFunction::Make(FastHashIntoBin);
     static const v8::CFunction kFastIntoStr = v8::CFunction::Make(FastHashIntoStr);
     static const v8::CFunction kFastPoolBin = v8::CFunction::Make(FastHashToPoolBin);
@@ -666,11 +723,14 @@ struct OneshotOps {
     set("hashBin", MakeFastFunction(isolate, context, SlowHashBin, &kFastBin, data_val, 1));
 #if ADDON_V8_FAST_V13
     if constexpr (M == ADDON_MODE_DEFAULT && !Traits::kIs128) {
-      static const v8::CFunction kFastView =
-          Traits::kNeedsBigIntRet
-              ? v8::CFunction::Make(
-                    FastHashView, v8::CFunctionInfo::Int64Representation::kBigInt)
-              : v8::CFunction::Make(FastHashView);
+      static const v8::CFunction kFastView = []() {
+        if constexpr (Traits::kNeedsBigIntRet) {
+          return v8::CFunction::Make(
+              FastHashView, v8::CFunctionInfo::Int64Representation::kBigInt);
+        } else {
+          return v8::CFunction::Make(FastHashView);
+        }
+      }();
       set("hashView",
           MakeFastFunction(isolate, context, SlowHashBin, &kFastView, data_val, 1));
     }

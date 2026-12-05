@@ -30,8 +30,14 @@
       [
         "OS=='win' and use_clang_cl=='yes'",
         {
-          "msvs_configuration_attributes": {
-            "PlatformToolset": "ClangCL"
+          "msbuild_toolset": "ClangCL",
+          "configurations": {
+            "Release": {
+              "msbuild_toolset": "ClangCL"
+            },
+            "Debug": {
+              "msbuild_toolset": "ClangCL"
+            }
           }
         }
       ]
@@ -143,6 +149,7 @@
                         "msvs_settings": {
                           "VCCLCompilerTool": {
                             "Optimization": 2,
+                            "WholeProgramOptimization": "false",
                             "AdditionalOptions": [
                               "/clang:-O3"
                             ]
@@ -302,6 +309,7 @@
                         "msvs_settings": {
                           "VCCLCompilerTool": {
                             "Optimization": 2,
+                            "WholeProgramOptimization": "false",
                             "ExceptionHandling": 0,
                             "RuntimeTypeInfo": "false",
                             "AdditionalOptions": [
