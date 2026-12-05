@@ -1,4 +1,4 @@
-High-performance `xxHash` addon for Node.js — up to ***50x faster*** than `crypto.hash('md5')`
+High-performance `xxHash` addon for Node.js — up to ***50x faster*** than `crypto.hash('md5')` and consistently faster than Node.js's built-in `zlib.crc32` across every payload size (`0 B`–`16 MB`)
 
 ![npm](https://img.shields.io/npm/v/xxhash-addon?style=plastic)
 ![NPM](https://img.shields.io/npm/l/xxhash-addon?style=plastic)
@@ -8,15 +8,15 @@ High-performance `xxHash` addon for Node.js — up to ***50x faster*** than `cry
 
 Overview
 ===========
-`xxhash-addon` is a pure-C Node-API (N-API v8) addon for Node.js (`>=18.0.0`) wrapping upstream [`xxHash`](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, and `XXH128`).
+`xxhash-addon` is a dual-engine native addon for Node.js (`>=20.0.0`) wrapping upstream [`xxHash`](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, and `XXH128`) — pairing a **V8 Fast API (`v8::CFunction`)** engine for Node.js 20/22/24 with an optimized **pure-C99 Node-API v8** universal fallback for Node.js 26+, Bun, Deno, and Electron.
 
-**v3** is a breaking, API-first redesign built for both ergonomics and high performance across short keys, strings, and multi-megabyte byte streams. See [docs/v3-api.md](https://github.com/ktrongnhan/xxhash-addon/blob/master/docs/v3-api.md) for the full specification and v2 → v3 migration table.
+**v3** is a breaking, API-first redesign engineered for both ergonomics and maximal performance across short keys, strings, and multi-megabyte streams. See [docs/v3-api.md](https://github.com/ktrongnhan/xxhash-addon/blob/master/docs/v3-api.md) for the full specification and v2 → v3 migration table.
 
 Why v3?
 ==========
-1. **Clean, monomorphic API:** Frozen namespaces (`xxh32`, `xxh64`, `xxh3`, `xxh128`) with dedicated methods (`hash`, `hashHex`, `hashBytes`, `hashInto`, `hashStream*`, `createHasher`) and bind-once `withSeed()` / `withSecret()`.
-2. **Low overhead & high throughput:** Numeric defaults (`number`/`bigint`) with zero `Buffer` allocation (~40 ns N-API call floor on 32 B keys, within 1–3% of raw C on ≥64 KB buffers), zero-copy `TypedArray`/`Buffer` extraction, lazily derived `XXH3` secrets for `withSeed()`, runtime x86 `SSE2`/`AVX2`/`AVX-512` dispatch and ARM64 NEON, plus a hybrid C-stack / `simdutf` UTF-8 string path.
-3. **Zero runtime dependencies & zero `install` scripts:** Prebuilt ABI-stable Node-API binaries are distributed via platform-scoped `@xxhash-addon/*` `optionalDependencies` — works out of the box with `npm --ignore-scripts` and pnpm v10+.
+1. **Clean, monomorphic API:** Frozen namespaces (`xxh32`, `xxh64`, `xxh3`, `xxh128`) with dedicated methods (`hash`, `hashHex`, `hashBytes`, `hashInto`, `hashStream*`, `createHasher`) and bind-once `withSeed()`, `withSecret()`, and `withSecretAndSeed()`.
+2. **Beats `zlib.crc32` at every size (`0 B`–`16 MB`):** V8 Fast API (`v8::CFunction`) drops one-shot call overhead to **~8–9 ns** over raw C (~11–13 ns for 16–32 B buffers, ~7–9 ns zero-copy for flat ASCII strings via `FastOneByteString` + SIMD ASCII validation), pre-derives 192-byte secrets in `withSeed()`, uses hybrid inline (`<= 240 B`) + runtime x86 `SSE2`/`AVX2`/`AVX-512` dispatch (`> 240 B`) and ARM64 NEON, and builds Windows prebuilds with `ClangCL` for LLVM SIMD codegen.
+3. **Zero runtime dependencies & zero `install` scripts:** Prebuilt dual-engine binaries (`addon-v8-{115,127,137}.node` + universal `addon-napi.node`) ship inside platform-scoped `@xxhash-addon/*` `optionalDependencies` — works out of the box with `npm --ignore-scripts`, pnpm v10+, and static bundler tracing.
 4. **First-class ESM, CommonJS, TypeScript, and `worker_threads` support.**
 
 
@@ -25,7 +25,7 @@ CI Benchmarks
 
 Benchmarks run automatically on every push to `master` and can also be triggered manually. Results are published as a [GitHub Actions Job Summary](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml) — click any workflow run to see the consolidated throughput table.
 
-**Coverage:** Linux x86_64/ARM64 (GCC + Clang), macOS x86_64/ARM64 (Clang), Windows x86_64/ARM64 (MSVC), Node.js 24.
+**Coverage:** Linux x86_64/ARM64 (GCC + Clang), macOS x86_64/ARM64 (Clang), Windows x86_64/ARM64 (ClangCL), Node.js 24.
 
 The benchmark measures both **streaming** (`update()` + `digest()`) and **one-shot** (`hash()`) throughput across buffer sizes from 32 B to 16 MB. Iterations are auto-tuned to ~1 s per measurement, with 2 warmup runs and 5 measured runs, reporting median throughput in GB/s. The headline table below shows streaming throughput at 64 KB chunks — the default `fs.createReadStream` buffer size.
 
@@ -35,7 +35,7 @@ npm run build
 npm run benchmark
 ```
 
-To compare directly against raw C across `0 B` – `1 MB`:
+To compare directly against raw C and `zlib.crc32` across `0 B` – `1 MB`:
 ```bash
 node scripts/bench-compare.js
 ```
@@ -69,12 +69,12 @@ BENCHMARK_OUTPUT=results.json node benchmark.js
 Features
 ==========
 * Covers all 4 `xxHash` variants: `xxh32`, `xxh64`, `xxh3` (64-bit), and `xxh128` (128-bit).
-* Supports seeds (`withSeed`) and custom secrets (`withSecret(secret, seed?)` for `xxh3` / `xxh128`).
-* Accepts `Buffer`, `Uint8Array`, any `ArrayBufferView`, `ArrayBuffer`, `SharedArrayBuffer`, and UTF-8 `string` directly.
+* Supports seeds (`withSeed`), custom secrets (`withSecret(secret)` for all input lengths), and combined upstream secret+seed mode (`withSecretAndSeed(secret, seed)` for `xxh3` / `xxh128`).
+* Accepts `Buffer`, `Uint8Array`, any `ArrayBufferView` (including `Float16Array`), `ArrayBuffer`, `SharedArrayBuffer`, and UTF-8 `string` directly.
 * Produces canonical big-endian bytes and lowercase hex matching `xxhsum` and Redis `DIGEST`, plus direct unsigned integer returns (`number` / `bigint`).
-* Lightweight reusable streaming `Hasher` with non-destructive `digest*()`, `reset()`, and `clone()`, plus async `hashStream*()` for Node `Readable` and Web `ReadableStream`.
+* Lightweight reusable streaming `Hasher` with non-destructive `digest*()`, `reset()`, and `clone()`, plus async `hashStream*()` for Node `Readable` and Web `ReadableStream` (explicitly rejecting plain strings).
 * Unbound methods on every `HashFunction` (safe to pass directly as callbacks, e.g., `{ hashFn: xxh3.hashHex }` or `keys.map(xxh3.hash)`).
-* Tested against upstream `xxHash` sanity vectors, ASan/UBSan/LSan sanitizers, GC stress, and `worker_threads`.
+* Tested on both V8 Fast API and Node-API v8 engines against upstream `xxHash` sanity vectors, ASan/UBSan/LSan sanitizers, GC stress, and 8-worker concurrency.
 * Zero runtime dependencies, zero `install` scripts, dual ESM + CommonJS exports, and bundled TypeScript types (`.d.ts` + `.d.mts`).
 
 
@@ -84,16 +84,16 @@ Installation
 npm install xxhash-addon
 ```
 
-Requires **Node.js `>=18.0.0`**. TypeScript projects using `Buffer` types should install `@types/node` matching their Node.js major version.
+Requires **Node.js `>=20.0.0`**. TypeScript projects using `Buffer` types should install `@types/node` matching their Node.js major version.
 
-Prebuilt ABI-stable Node-API binaries are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required**. Because the main package omits C source fallback to stay ~10 KB, do not install with `--omit=optional`, and note that platforms outside the 8 prebuilt targets below (e.g., 32-bit architectures, FreeBSD, `ppc64le`, `s390x`) are not supported by prebuilt npm installs (build from source with `npm run build` in a git checkout if needed):
+Prebuilt binaries (V8 Fast API for Node 20/22/24 + universal Node-API v8 fallback for Node 26+, Bun, Deno, Electron) are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required**. Set `XXHASH_FORCE_NAPI=1` if you want to force the pure Node-API v8 fallback engine. Because the main package omits C/C++ source fallback to stay minimal, do not install with `--omit=optional`; platforms outside the 8 prebuilt targets below can build from source with `npm run build` (or offline `npm run build:napi`) in a git checkout:
 
 | Platform | Architecture | Package |
 |----------|-------------|---------|
-| Linux (glibc) | x64, arm64 | `@xxhash-addon/linux-x64-gnu`, `@xxhash-addon/linux-arm64-gnu` |
+| Linux (glibc >= 2.28) | x64, arm64 | `@xxhash-addon/linux-x64-gnu`, `@xxhash-addon/linux-arm64-gnu` |
 | Linux (musl / Alpine) | x64, arm64 | `@xxhash-addon/linux-x64-musl`, `@xxhash-addon/linux-arm64-musl` |
 | macOS | arm64, x64 | `@xxhash-addon/darwin-arm64`, `@xxhash-addon/darwin-x64` |
-| Windows | x64, arm64 | `@xxhash-addon/win32-x64-msvc`, `@xxhash-addon/win32-arm64-msvc` |
+| Windows (ClangCL, MSVC-ABI) | x64, arm64 | `@xxhash-addon/win32-x64-msvc`, `@xxhash-addon/win32-arm64-msvc` |
 
 
 Example
@@ -119,19 +119,23 @@ xxh128.hashInto('hello there', slab, 16);
 const seeded = xxh64.withSeed(42n);
 console.log(seeded.hashHex('key-1'));
 
-const keyed = xxh3.withSecret(secretBytes); // >= 136 bytes
+const keyed = xxh3.withSecret(secretBytes); // >= 136 bytes; affects all lengths
 console.log(keyed.hashHex('payload'));
+
+const combined = xxh3.withSecretAndSeed(secretBytes, 42n); // seed <=240B, secret >240B
+console.log(combined.hashHex('payload'));
 
 // 4. Streaming Hasher: chainable update, non-destructive digest, reset & clone
 const prefix = xxh3.createHasher().update('v1:').update('tenant-1:');
 const msgA = prefix.clone().update('body-a').digestHex();
 const msgB = prefix.clone().update('body-b').digestHex();
 
-// Reuse native state in a loop without reallocating:
-const hasher = xxh32.createHasher();
-for (const chunk of ['hello ', 'world']) {
-  hasher.reset().update(chunk);
-  console.log(hasher.digest());
+// Reuse native state across multi-chunk records without reallocating:
+const hasher = xxh3.createHasher();
+for (const recordChunks of [['header:', 'payload-1'], ['header:', 'payload-2']]) {
+  hasher.reset();
+  for (const chunk of recordChunks) hasher.update(chunk);
+  console.log(hasher.digestHex());
 }
 
 // 5. Async streams (Node Readable, Web ReadableStream, iterables)
@@ -151,9 +155,13 @@ export type StreamInput = AsyncIterable<HashInput> | Iterable<HashInput>;
 export type Seed32 = number;
 export type Seed64 = bigint | number;
 
-export interface HashFunction<T extends number | bigint = number | bigint> {
-  readonly name: 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128';
-  readonly byteLength: 4 | 8 | 16;
+export interface HashFunction<
+  T extends number | bigint = number | bigint,
+  Name extends 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128' = 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128',
+  ByteLength extends 4 | 8 | 16 = 4 | 8 | 16,
+> {
+  readonly name: Name;
+  readonly byteLength: ByteLength;
 
   hash(input: HashInput): T;
   hashHex(input: HashInput): string;
@@ -164,11 +172,14 @@ export interface HashFunction<T extends number | bigint = number | bigint> {
   hashStreamHex(stream: StreamInput): Promise<string>;
   hashStreamBytes(stream: StreamInput): Promise<Buffer>;
 
-  createHasher(): Hasher<T>;
+  createHasher(): Hasher<T, ByteLength>;
 }
 
-export interface Hasher<T extends number | bigint = number | bigint> {
-  readonly byteLength: 4 | 8 | 16;
+export interface Hasher<
+  T extends number | bigint = number | bigint,
+  ByteLength extends 4 | 8 | 16 = 4 | 8 | 16,
+> {
+  readonly byteLength: ByteLength;
 
   update(input: HashInput): this;
   digest(): T;
@@ -177,15 +188,15 @@ export interface Hasher<T extends number | bigint = number | bigint> {
   digestInto<B extends Uint8Array>(out: B, offset?: number): B;
 
   reset(): this;
-  clone(): Hasher<T>;
+  clone(): Hasher<T, ByteLength>;
 }
 ```
 
 Root exports:
-- `xxh32`: `HashFunction<number>` + `withSeed(seed: Seed32)`
-- `xxh64`: `HashFunction<bigint>` + `withSeed(seed: Seed64)`
-- `xxh3`: `HashFunction<bigint>` + `withSeed(seed: Seed64)` + `withSecret(secret: BinaryInput, seed?: Seed64)`
-- `xxh128`: `HashFunction<bigint>` + `withSeed(seed: Seed64)` + `withSecret(secret: BinaryInput, seed?: Seed64)`
+- `xxh32`: `HashFunction<number, 'xxh32', 4>` + `withSeed(seed: Seed32)`
+- `xxh64`: `HashFunction<bigint, 'xxh64', 8>` + `withSeed(seed: Seed64)`
+- `xxh3`: `HashFunction<bigint, 'xxh3', 8>` + `withSeed(seed: Seed64)` + `withSecret(secret: BinaryInput)` + `withSecretAndSeed(secret: BinaryInput, seed: Seed64)`
+- `xxh128`: `HashFunction<bigint, 'xxh128', 16>` + `withSeed(seed: Seed64)` + `withSecret(secret: BinaryInput)` + `withSecretAndSeed(secret: BinaryInput, seed: Seed64)`
 
 
 Development
@@ -194,20 +205,25 @@ Development
 ```bash
 git clone https://github.com/ktrongnhan/xxhash-addon
 git submodule update --init
-npm run build
-npm test
+npm run build        # builds both V8 Fast API (addon-v8) and N-API v8 (addon-napi)
+npm run build:napi   # offline pure-C99 Node-API v8 build only
+npm test             # tests both V8 Fast API and XXHASH_FORCE_NAPI=1
 npm run test:scripts
 npm run benchmark
 ```
+
+For offline V8 Fast API builds, point `XXHASH_V8_HEADER_PATH` to a local copy of `v8-fast-api-calls.h` matching your Node.js version. On Windows, set `USE_CLANG_CL=1` to build with Visual Studio's `ClangCL` toolset (standard MSVC is used by default if unset).
 
 **Sanitizer build (ASan + UBSan):**
 
 ```bash
 npm run debug:build
-# macOS:
+# macOS (both engines):
 DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node --expose-gc xxhash-addon.test.js
-# Linux:
+XXHASH_FORCE_NAPI=1 DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node --expose-gc xxhash-addon.test.js
+# Linux (both engines):
 LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node --expose-gc xxhash-addon.test.js
+XXHASH_FORCE_NAPI=1 LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node --expose-gc xxhash-addon.test.js
 ```
 
 **Upgrading `xxHash`:**
@@ -224,7 +240,7 @@ Releasing (maintainers)
 
 Keep release notes under `## Unreleased` in `CHANGELOG.md`. To release, open [Actions → Release](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/release.yml), select `master`, and enter a new stable version such as `3.0.0` without a `v` prefix.
 
-- Leave **Dry run** checked to preview the version/changelog diff and build/test all 8 `@xxhash-addon/*` platform packages and `xxhash-addon` without pushing commits, creating PRs or tags, or publishing to npm.
+- Leave **Dry run** checked to preview the version/changelog diff and build/test all 8 `@xxhash-addon/*` platform packages (Node 20/22/24 V8 Fast API + universal Node-API v8) and `xxhash-addon` without pushing commits, creating PRs or tags, or publishing to npm.
 - Uncheck **Dry run** to update `package.json` (including `@xxhash-addon/*` `optionalDependencies`), `package-lock.json`, and `CHANGELOG.md` through a release PR, then build, verify, and publish all 8 platform packages and `xxhash-addon` with provenance.
 
 To check release scripts locally, run `npm run test:scripts` (no dependency installation required).

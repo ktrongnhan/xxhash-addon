@@ -123,7 +123,7 @@ jobs:
             CHANGELOG.md
           retention-days: 7
 
-  # ─── Stage 2: Build prebuilt binaries (native runners) ─────────────
+  # ─── Stage 2: Build prebuilt binaries (native runners: V8 20/22/24 + N-API v8) ───
   prebuild:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -154,6 +154,9 @@ jobs:
             platform: win32
 
     name: Build ${{ matrix.target }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target || '' }}
+      USE_CLANG_CL: ${{ matrix.platform == 'win32' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,50 +166,91 @@ jobs:
         with:
           name: release-metadata
 
-      - uses: actions/setup-node@v4
+      - name: Ensure ClangCL toolset (Windows)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build & test V8 Fast API (Node 20)
+        shell: bash
+        run: |
+          npm run build:v8
+          npm run test:v8
+          ABI=$(node -p "process.versions.modules")
+          mkdir -p "prebuilds/${{ matrix.target }}"
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build & test V8 Fast API (Node 22)
+        shell: bash
+        run: |
+          npm run build:v8
+          npm run test:v8
+          ABI=$(node -p "process.versions.modules")
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: Build addon
-        run: npm run build
-        env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target || '' }}
-
-      - name: Run tests
-        run: npm test
-
-      - name: Audit glibc symbols (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          echo "=== Required GLIBC versions ==="
-          objdump -T build/Release/addon.node | grep GLIBC | sed 's/.*GLIBC_/GLIBC_/' | sort -uV
-          echo ""
-          echo "If you see GLIBC versions above 2.28, investigate -- Node.js 18+ requires glibc 2.28."
-
-      - name: Prepare prebuild
+      - name: Build & test V8 Fast API (Node 24) + universal N-API v8
         shell: bash
         run: |
-          DIR="prebuilds/${{ matrix.target }}"
-          mkdir -p "$DIR"
-          cp build/Release/addon.node "${DIR}/addon.node"
-          ls -lh "${DIR}/"
+          npm run build
+          npm test
+          ABI=$(node -p "process.versions.modules")
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+          cp build/Release/addon-napi.node "prebuilds/${{ matrix.target }}/addon-napi.node"
+          ls -lh "prebuilds/${{ matrix.target }}/"
 
-      - name: Strip binary (Linux)
+      - name: Audit glibc symbols <= 2.28 (Linux)
         if: matrix.platform == 'linux'
-        run: strip "prebuilds/${{ matrix.target }}/addon.node"
+        run: |
+          for bin in prebuilds/${{ matrix.target }}/*.node; do
+            echo "=== Required GLIBC versions for $bin ==="
+            VERS=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV || true)
+            echo "$VERS"
+            BAD=$(echo "$VERS" | awk -F'[_.]' 'NF >= 3 && ($2 > 2 || ($2 == 2 && $3 > 28)) { print }')
+            if [ -n "$BAD" ]; then
+              echo "::error::Binary $bin requires glibc > 2.28: $BAD"
+              exit 1
+            fi
+          done
 
-      - name: Strip binary (macOS)
+      - name: Strip binaries (Linux)
+        if: matrix.platform == 'linux'
+        run: strip prebuilds/${{ matrix.target }}/*.node
+
+      - name: Strip binaries (macOS)
         if: matrix.platform == 'darwin'
-        run: strip -x "prebuilds/${{ matrix.target }}/addon.node"
+        run: strip -x prebuilds/${{ matrix.target }}/*.node
 
-      - name: Upload prebuild
+      - name: Upload prebuilds
         uses: actions/upload-artifact@v4
         with:
           name: prebuild-${{ matrix.target }}
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 3: Build musl prebuilds (Alpine containers) ─────────────
+  # ─── Stage 3: Build musl prebuilds (Alpine containers: Node 20/22/24) ───
   prebuild-musl:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -230,26 +274,40 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Build and test in Alpine container
+      - name: Build and test in Alpine containers (Node 20, 22, 24)
         run: |
+          mkdir -p "prebuilds/${{ matrix.target }}"
+          for NODE_MAJOR in 20 22; do
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
+              set -e
+              apk add --no-cache python3 make g++
+              npm run build:v8
+              npm run test:v8
+              ABI=\$(node -p 'process.versions.modules')
+              cp build/Release/addon-v8.node prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
+              strip prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
+            "
+          done
           docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
-            apk add --no-cache python3 make g++ &&
-            npm run build &&
-            npm test &&
-            mkdir -p prebuilds/${{ matrix.target }} &&
-            cp build/Release/addon.node prebuilds/${{ matrix.target }}/addon.node &&
-            strip prebuilds/${{ matrix.target }}/addon.node &&
+            set -e
+            apk add --no-cache python3 make g++
+            npm run build
+            npm test
+            ABI=\$(node -p 'process.versions.modules')
+            cp build/Release/addon-v8.node prebuilds/${{ matrix.target }}/addon-v8-\${ABI}.node
+            cp build/Release/addon-napi.node prebuilds/${{ matrix.target }}/addon-napi.node
+            strip prebuilds/${{ matrix.target }}/*.node
             ls -lh prebuilds/${{ matrix.target }}/
           "
 
-      - name: Upload prebuild
+      - name: Upload prebuilds
         uses: actions/upload-artifact@v4
         with:
           name: prebuild-${{ matrix.target }}
           path: prebuilds/
           retention-days: 7
 
-  # ─── Stage 4: Verify platform optionalDependencies packages ────────
+  # ─── Stage 4: Verify platform optionalDependencies packages (Node 20, 22, 24) ───
   verify:
     needs: [prebuild, prebuild-musl]
     runs-on: ${{ matrix.runner }}
@@ -280,10 +338,6 @@ jobs:
         with:
           name: release-metadata
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
       - name: Download all prebuilds
         uses: actions/download-artifact@v4
         with:
@@ -291,12 +345,35 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: Generate and verify scoped platform package with --ignore-scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Generate scoped platform packages
         shell: bash
         run: |
           rm -rf build
           node scripts/generate-platform-packages.js
-          node scripts/verify-packed-install.js --target "${{ matrix.target }}"
+
+      - name: Verify packed install (Node 24 — V8 Fast API + N-API fallback)
+        shell: bash
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify packed install (Node 22 — V8 Fast API + N-API fallback)
+        shell: bash
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Verify packed install (Node 20 — V8 Fast API + N-API fallback)
+        shell: bash
+        run: node scripts/verify-packed-install.js --target "${{ matrix.target }}"
 
   verify-musl:
     needs: [prebuild, prebuild-musl]
@@ -327,14 +404,16 @@ jobs:
           pattern: prebuild-*
           merge-multiple: true
 
-      - name: Verify scoped musl platform package in Alpine container with --ignore-scripts
+      - name: Verify scoped musl platform package in Alpine containers (Node 20, 22, 24)
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
-            set -e
-            rm -rf build
-            node scripts/generate-platform-packages.js
-            node scripts/verify-packed-install.js --target ${{ matrix.target }}
-          "
+          rm -rf build
+          for NODE_MAJOR in 20 22 24; do
+            docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${NODE_MAJOR}-alpine" sh -c "
+              set -e
+              node scripts/generate-platform-packages.js
+              node scripts/verify-packed-install.js --target ${{ matrix.target }}
+            "
+          done
 
   # ─── Stage 5: Publish (resumable, platform packages verified before main) ─
   publish:

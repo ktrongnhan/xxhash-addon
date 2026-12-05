@@ -156,9 +156,13 @@ async function verifyPackedInstall({ rootDir, npmDir, target, consumerDir: custo
     );
 
     const installedTargetDir = path.join(scopeDir, target);
-    assert.ok(fs.existsSync(path.join(installedTargetDir, 'addon.node')), 'Installed platform package missing addon.node');
+    assert.ok(fs.existsSync(path.join(installedTargetDir, 'index.cjs')), 'Installed platform package missing index.cjs');
+    assert.ok(fs.existsSync(path.join(installedTargetDir, 'addon-napi.node')), 'Installed platform package missing addon-napi.node');
     assert.ok(fs.existsSync(path.join(installedTargetDir, 'LICENSE')), 'Installed platform package missing LICENSE');
     assert.ok(fs.existsSync(path.join(installedTargetDir, 'LICENSE-xxHash')), 'Installed platform package missing LICENSE-xxHash');
+
+    const abi = process.versions.modules;
+    const hasCurrentV8 = fs.existsSync(path.join(installedTargetDir, `addon-v8-${abi}.node`));
 
     fs.copyFileSync(path.join(rootDir, 'test', 'consumer', 'imports.mjs'), path.join(consumerDir, 'imports.mjs'));
     fs.copyFileSync(path.join(rootDir, 'xxhash-addon.test.js'), path.join(consumerDir, 'xxhash-addon.test.js'));
@@ -169,18 +173,39 @@ async function verifyPackedInstall({ rootDir, npmDir, target, consumerDir: custo
     if (importsRes.stdout) process.stdout.write(importsRes.stdout);
     if (importsRes.stderr) process.stderr.write(importsRes.stderr);
 
-    const testRes = await execFileAsync(process.execPath, ['xxhash-addon.test.js'], {
+    // Verify default load selects V8 Fast API when the matching ABI binary is shipped
+    const defaultEnv = {
+      ...process.env,
+      XXHASH_ADDON_ENTRY: 'xxhash-addon',
+      NODE_PATH: path.join(consumerDir, 'node_modules'),
+    };
+    delete defaultEnv.XXHASH_FORCE_NAPI;
+    const testDefaultRes = await execFileAsync(process.execPath, ['xxhash-addon.test.js'], {
       cwd: consumerDir,
-      env: {
-        ...process.env,
-        XXHASH_ADDON_ENTRY: 'xxhash-addon',
-        NODE_PATH: path.join(consumerDir, 'node_modules'),
-      },
+      env: defaultEnv,
     });
-    if (testRes.stdout) process.stdout.write(testRes.stdout);
-    if (testRes.stderr) process.stderr.write(testRes.stderr);
+    if (testDefaultRes.stdout) process.stdout.write(testDefaultRes.stdout);
+    if (testDefaultRes.stderr) process.stderr.write(testDefaultRes.stderr);
+    if (hasCurrentV8) {
+      assert.match(
+        testDefaultRes.stdout,
+        /\[engine=v8,/,
+        `Expected V8 Fast API engine to load when addon-v8-${abi}.node is packaged`
+      );
+    }
 
-    console.log(`Verified automatic optionalDependencies install for @xxhash-addon/${target} (${packed.length} packages served).`);
+    // Verify XXHASH_FORCE_NAPI=1 loads the universal Node-API v8 fallback cleanly
+    const testNapiRes = await execFileAsync(process.execPath, ['xxhash-addon.test.js'], {
+      cwd: consumerDir,
+      env: { ...defaultEnv, XXHASH_FORCE_NAPI: '1' },
+    });
+    if (testNapiRes.stdout) process.stdout.write(testNapiRes.stdout);
+    if (testNapiRes.stderr) process.stderr.write(testNapiRes.stderr);
+    assert.match(testNapiRes.stdout, /\[engine=napi,/, 'Expected N-API fallback engine under XXHASH_FORCE_NAPI=1');
+
+    console.log(
+      `Verified automatic optionalDependencies install for @xxhash-addon/${target} (${packed.length} packages served, V8=${hasCurrentV8 ? 'yes' : 'fallback-napi'}).`
+    );
   } finally {
     if (registry) await registry.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

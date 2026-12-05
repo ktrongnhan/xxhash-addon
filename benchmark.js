@@ -1,5 +1,6 @@
 'use strict';
 const { xxh32, xxh64, xxh3, xxh128 } = require('./index.cjs');
+const loadBinding = require('./lib/load-binding.cjs');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const os = require('node:os');
@@ -86,9 +87,38 @@ function measure(label, fn, bytesPerIter) {
 }
 
 // ── Hasher definitions ──
-const XXHASHERS = [['XXH32', xxh32], ['XXH64', xxh64], ['XXH3', xxh3], ['XXH128', xxh128]];
 const CRYPTO_ALGOS = [['MD5', 'md5'], ['SHA1', 'sha1']];
-const ALL_NAMES = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+const STREAMING_NAMES = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+const ONESHOT_NAMES = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'XXH3 (Buffer)', 'MD5', 'SHA1'];
+
+// Dedicated per-algorithm loop runners so each call site keeps a monomorphic
+// V8 SharedFunctionInfo & feedback vector (avoiding artificial harness polymorphism).
+function makeStreamRunner(algo, buf) {
+  const h = algo.createHasher();
+  if (algo === xxh32) return (n) => { h.reset(); for (let i = 0; i < n; i++) h.update(buf); return h.digest(); };
+  if (algo === xxh64) return (n) => { h.reset(); for (let i = 0; i < n; i++) h.update(buf); return h.digest(); };
+  if (algo === xxh3) return (n) => { h.reset(); for (let i = 0; i < n; i++) h.update(buf); return h.digest(); };
+  return (n) => { h.reset(); for (let i = 0; i < n; i++) h.update(buf); return h.digest(); };
+}
+
+function makeOneshotRunner(algo, buf) {
+  if (algo === xxh32) {
+    const fn = xxh32.hash;
+    return (n) => { let r = 0; for (let i = 0; i < n; i++) r = fn(buf); return r; };
+  }
+  if (algo === xxh64) {
+    const fn = xxh64.hash;
+    return (n) => { let r = 0n; for (let i = 0; i < n; i++) r = fn(buf); return r; };
+  }
+  if (algo === xxh3) {
+    const fn = xxh3.hash;
+    return (n) => { let r = 0n; for (let i = 0; i < n; i++) r = fn(buf); return r; };
+  }
+  const fn = xxh128.hash;
+  return (n) => { let r = 0n; for (let i = 0; i < n; i++) r = fn(buf); return r; };
+}
+
+const XXHASHERS = [['XXH32', xxh32], ['XXH64', xxh64], ['XXH3', xxh3], ['XXH128', xxh128]];
 
 // ═══════════════════════════════════════════
 // Part 1: Streaming throughput sweep
@@ -102,12 +132,7 @@ function streamingSweep() {
     console.log(`\n${sizeLabel(size)}:`);
 
     for (const [name, algo] of XXHASHERS) {
-      const h = algo.createHasher();
-      const r = measure(`  ${name}`, (n) => {
-        h.reset();
-        for (let i = 0; i < n; i++) h.update(buf);
-        h.digest();
-      }, size);
+      const r = measure(`  ${name}`, makeStreamRunner(algo, buf), size);
       results.push({ name, size_bytes: size, ...r });
     }
 
@@ -136,17 +161,16 @@ function oneshotSweep() {
     console.log(`\n${sizeLabel(size)}:`);
 
     for (const [name, algo] of XXHASHERS) {
-      const hashFn = algo.hash;
-      const r = measure(`  ${name}`, (n) => {
-        for (let i = 0; i < n; i++) hashFn(buf);
-      }, size);
+      const r = measure(`  ${name}`, makeOneshotRunner(algo, buf), size);
       results.push({ name, size_bytes: size, ...r });
     }
 
     // Retain Buffer-output one-shot series for cross-version comparison with v2
     const xxh3BytesFn = xxh3.hashBytes;
     const rBytes = measure('  XXH3 (Buffer)', (n) => {
-      for (let i = 0; i < n; i++) xxh3BytesFn(buf);
+      let r;
+      for (let i = 0; i < n; i++) r = xxh3BytesFn(buf);
+      return r;
     }, size);
     results.push({ name: 'XXH3 (Buffer)', size_bytes: size, ...rBytes });
 
@@ -172,6 +196,7 @@ function oneshotSweep() {
 
 function collectMetadata() {
   const cpus = os.cpus();
+  const binding = loadBinding();
   return {
     os: os.platform(),
     osVersion: os.version(),
@@ -181,6 +206,7 @@ function collectMetadata() {
     totalMemMB: Math.round(os.totalmem() / (1024 * 1024)),
     nodeVersion: process.version,
     v8Version: process.versions.v8,
+    engine: binding.engine || 'unknown',
     compiler: process.env.BENCHMARK_COMPILER || 'unknown',
     xxhashVersion: '0.8.4',
     sizes: SIZES,
@@ -193,16 +219,16 @@ function collectMetadata() {
   };
 }
 
-function printSweepTable(title, results) {
+function printSweepTable(title, results, names) {
   console.log(`\n${title}`);
-  const nameW = 8;
+  const nameW = 15;
   const colW = 8;
   let header = 'Hash'.padEnd(nameW);
   for (const s of SIZES) header += sizeLabel(s).padStart(colW);
   console.log(header);
   console.log('-'.repeat(header.length));
 
-  for (const name of ALL_NAMES) {
+  for (const name of names) {
     let row = name.padEnd(nameW);
     for (const s of SIZES) {
       const r = results.find(x => x.name === name && x.size_bytes === s);
@@ -217,7 +243,7 @@ function main() {
 
   console.log('=== xxhash-addon v3 Benchmark ===');
   console.log(`Platform: ${metadata.os} ${metadata.arch} | CPU: ${metadata.cpuModel}`);
-  console.log(`Node: ${metadata.nodeVersion} | Compiler: ${metadata.compiler}`);
+  console.log(`Node: ${metadata.nodeVersion} | Engine: ${metadata.engine} | Compiler: ${metadata.compiler}`);
   console.log(`Target: ~${TARGET_MS}ms/run | ${WARMUP} warmup + ${RUNS} measured runs`);
 
   const streaming = streamingSweep();
@@ -229,8 +255,8 @@ function main() {
       name, chunk_bytes: HEADLINE_CHUNK, median_gbps, min_gbps, max_gbps,
     }));
 
-  printSweepTable('=== Streaming Throughput (GB/s) ===', streaming);
-  printSweepTable('=== One-shot Throughput (GB/s) ===', oneshot);
+  printSweepTable('=== Streaming Throughput (GB/s) ===', streaming, STREAMING_NAMES);
+  printSweepTable('=== One-shot Throughput (GB/s) ===', oneshot, ONESHOT_NAMES);
 
   console.log('\n=== Headline: Streaming @ 64 KB chunks (GB/s) ===');
   for (const r of headline) {

@@ -3,26 +3,56 @@
 const loadBinding = require('./lib/load-binding.cjs');
 const binding = loadBinding();
 const { allocUnsafe, from: bufferFrom } = Buffer;
-const { copySecret, stateSize32, stateSize64, stateSize3 } = binding;
+const isView = ArrayBuffer.isView;
 
-// Short strings (<= 48 UTF-16 units) go directly into the C stack buffer with
-// zero JS overhead. Medium strings (49..65536 UTF-16 units) encode via simdutf
-// into a lazily allocated, reused 192 KiB scratch Buffer and pass (scratch, len)
-// to native C with zero allocation. Very large strings use Buffer.from.
-const STR_NATIVE_THRESHOLD = 48;
-const STR_SCRATCH_MAX_UNITS = 65536;
-const STR_SCRATCH_BYTES = STR_SCRATCH_MAX_UNITS * 3;
-let strScratch = null;
+const IS_V8_ENGINE = binding.engine === 'v8';
+const xxh128Out = IS_V8_ENGINE ? binding.xxh128Out : null;
 
-function getStrScratch() {
-  if (strScratch === null) {
-    strScratch = allocUnsafe(STR_SCRATCH_BYTES);
-  }
-  return strScratch;
-}
+// Algorithm IDs matching AddonAlgo enum in src/common/xxh_common.h
+const ALGO_XXH32 = 0;
+const ALGO_XXH64 = 1;
+const ALGO_XXH3 = 2;
+const ALGO_XXH128 = 3;
 
 const MAX_U32 = 0xffffffff;
 const MAX_U64 = 0xffffffffffffffffn;
+
+// Shared 8 KiB output slab pinned once in native for hashBytes() / digestBytes()
+const BYTES_POOL_SIZE = 8192;
+let bytesPool = allocUnsafe(BYTES_POOL_SIZE);
+let bytesPoolOffset = 0;
+binding.setBytesPool(bytesPool);
+
+function allocPoolOffset(width) {
+  let off = bytesPoolOffset;
+  if (off + width > BYTES_POOL_SIZE) {
+    bytesPool = allocUnsafe(BYTES_POOL_SIZE);
+    binding.setBytesPool(bytesPool);
+    off = 0;
+  }
+  bytesPoolOffset = off + width;
+  return off;
+}
+
+// Growable UTF-8 scratch buffer used ONLY by the pure N-API fallback engine
+const NAPI_STR_SHORT_MAX = 24;
+const NAPI_STR_SCRATCH_MAX_UNITS = 65536;
+const NAPI_STR_SCRATCH_MAX_BYTES = NAPI_STR_SCRATCH_MAX_UNITS * 3;
+let strScratch = null;
+let strScratchCap = 0;
+
+function writeStrToScratch(str) {
+  const needed = str.length * 3;
+  if (needed > strScratchCap) {
+    let nextCap = strScratchCap || 4096;
+    while (nextCap < needed) nextCap *= 2;
+    if (nextCap > NAPI_STR_SCRATCH_MAX_BYTES) nextCap = NAPI_STR_SCRATCH_MAX_BYTES;
+    strScratch = allocUnsafe(nextCap);
+    strScratchCap = nextCap;
+    binding.setStrScratch(strScratch);
+  }
+  return strScratch.write(str, 0, 'utf8');
+}
 
 function validateSeed32(seed) {
   if (typeof seed !== 'number') {
@@ -50,122 +80,136 @@ function validateSeed64(seed) {
   throw new TypeError('Seed must be a bigint or number');
 }
 
-function makeHasherClass(byteLength, stateSize, raw, supportsSecret) {
-  const rawReset = raw.reset;
-  const rawUpdate = raw.update;
-  const rawDigest = raw.digest;
-  const rawDigestHex = raw.digestHex;
-  const rawDigestInto = raw.digestInto;
-  const rawCloneState = raw.cloneState || null;
-  const INTERNAL = Symbol('xxhash-hasher-internal');
-
-  class Hasher {
-    #state;
-    #seed;
-    #secret;
-
-    constructor(token, seed, secret, cloneFrom) {
-      if (token !== INTERNAL) {
-        throw new TypeError('Illegal constructor; use createHasher()');
-      }
-      const state = new ArrayBuffer(stateSize);
-      this.#state = state;
-      this.#seed = seed;
-      this.#secret = secret;
-      if (cloneFrom !== null) {
-        if (rawCloneState !== null) {
-          rawCloneState(cloneFrom, state);
-        } else {
-          new Uint8Array(state).set(new Uint8Array(cloneFrom));
-        }
-      } else if (supportsSecret) {
-        rawReset(state, seed, secret);
-      } else {
-        rawReset(state, seed);
-      }
-    }
-
-    update(input) {
-      const state = this.#state;
-      const secret = this.#secret;
-      if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-        if (input.length <= STR_SCRATCH_MAX_UNITS) {
-          const scratch = getStrScratch();
-          const len = scratch.write(input, 0, 'utf8');
-          if (supportsSecret) {
-            rawUpdate(state, scratch, secret, len);
-          } else {
-            rawUpdate(state, scratch, len);
-          }
-          return this;
-        }
-        input = bufferFrom(input, 'utf8');
-      }
-      if (secret === undefined) {
-        rawUpdate(state, input);
-      } else {
-        rawUpdate(state, input, secret);
-      }
-      return this;
-    }
-
-    digest() {
-      const secret = this.#secret;
-      return secret === undefined
-        ? rawDigest(this.#state)
-        : rawDigest(this.#state, secret);
-    }
-
-    digestHex() {
-      const secret = this.#secret;
-      return secret === undefined
-        ? rawDigestHex(this.#state)
-        : rawDigestHex(this.#state, secret);
-    }
-
-    digestBytes() {
-      const out = allocUnsafe(byteLength);
-      const secret = this.#secret;
-      return secret === undefined
-        ? rawDigestInto(this.#state, out)
-        : rawDigestInto(this.#state, out, 0, secret);
-    }
-
-    digestInto(out, offset) {
-      const secret = this.#secret;
-      if (secret === undefined) {
-        return offset === undefined
-          ? rawDigestInto(this.#state, out)
-          : rawDigestInto(this.#state, out, offset);
-      }
-      return rawDigestInto(this.#state, out, offset, secret);
-    }
-
-    reset() {
-      if (supportsSecret) {
-        rawReset(this.#state, this.#seed, this.#secret);
-      } else {
-        rawReset(this.#state, this.#seed);
-      }
-      return this;
-    }
-
-    clone() {
-      return new Hasher(INTERNAL, this.#seed, this.#secret, this.#state);
-    }
+function validateOffset(offset) {
+  if (typeof offset !== 'number') {
+    throw new TypeError('offset must be a non-negative integer');
   }
-
-  Object.defineProperty(Hasher.prototype, 'byteLength', {
-    value: byteLength,
-    enumerable: true,
-    writable: false,
-    configurable: false,
-  });
-
-  return (seed, secret) => new Hasher(INTERNAL, seed, secret, null);
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new RangeError('offset must be a non-negative integer');
+  }
 }
 
+// =========================================================================
+// Single monomorphic Hasher class shared across all 4 algorithms
+// Avoids 4-class megamorphic IC degradation in V8.
+// =========================================================================
+const HASHER_TOKEN = Symbol('xxhash.hasher.token');
+const HASHER_STATE = Symbol('xxhash.hasher.state');
+const HASHER_ALGO = Symbol('xxhash.hasher.algo');
+const HASHER_BYTE_LEN = Symbol('xxhash.hasher.byteLength');
+
+const hasherOps = binding.hasher;
+const hasherUpdateBin = hasherOps.updateBin;
+const hasherUpdateStr = hasherOps.updateStr;
+const hasherUpdateStrShort = hasherOps.updateStrShort;
+const hasherUpdateScratch = hasherOps.updateScratch;
+const hasherUpdateStrLong = hasherOps.updateStrLong;
+const hasherDigest32 = hasherOps.digest32;
+const hasherDigest64 = hasherOps.digest64;
+const hasherDigest128 = hasherOps.digest128;
+const hasherDigestHex = hasherOps.digestHex;
+const hasherDigestInto = hasherOps.digestInto;
+const hasherDigestToPool = hasherOps.digestToPool;
+const hasherReset = hasherOps.reset;
+const hasherClone = hasherOps.clone;
+
+class Hasher {
+  constructor(token, state, algo, byteLength) {
+    if (token !== HASHER_TOKEN) {
+      throw new TypeError('Illegal constructor; use createHasher()');
+    }
+    this[HASHER_STATE] = state;
+    this[HASHER_ALGO] = algo;
+    this[HASHER_BYTE_LEN] = byteLength;
+  }
+
+  get byteLength() {
+    const len = this[HASHER_BYTE_LEN];
+    if (len === undefined) throw new TypeError('Invalid Hasher receiver');
+    return len;
+  }
+
+  update(input) {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    if (IS_V8_ENGINE) {
+      if (typeof input === 'string') {
+        hasherUpdateStr(state, input);
+      } else {
+        hasherUpdateBin(state, input);
+      }
+    } else if (typeof input === 'string') {
+      const slen = input.length;
+      if (slen <= NAPI_STR_SHORT_MAX) {
+        hasherUpdateStrShort(state, input);
+      } else if (slen <= NAPI_STR_SCRATCH_MAX_UNITS) {
+        hasherUpdateScratch(state, writeStrToScratch(input));
+      } else {
+        hasherUpdateBin(state, bufferFrom(input, 'utf8'));
+      }
+    } else {
+      hasherUpdateBin(state, input);
+    }
+    return this;
+  }
+
+  digest() {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    const algo = this[HASHER_ALGO];
+    if (algo === ALGO_XXH3 || algo === ALGO_XXH64) return hasherDigest64(state);
+    if (algo === ALGO_XXH32) return hasherDigest32(state);
+    if (IS_V8_ENGINE) {
+      hasherDigest128(state);
+      return (xxh128Out[1] << 64n) | xxh128Out[0];
+    }
+    return hasherDigest128(state);
+  }
+
+  digestHex() {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    return hasherDigestHex(state);
+  }
+
+  digestBytes() {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    const width = this[HASHER_BYTE_LEN];
+    const off = allocPoolOffset(width);
+    const pool = bytesPool;
+    hasherDigestToPool(state, off);
+    return pool.subarray(off, off + width);
+  }
+
+  digestInto(out, offset = 0) {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    validateOffset(offset);
+    hasherDigestInto(state, out, offset);
+    return out;
+  }
+
+  reset() {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    hasherReset(state);
+    return this;
+  }
+
+  clone() {
+    const state = this[HASHER_STATE];
+    if (state === undefined) throw new TypeError('Invalid Hasher receiver');
+    return new Hasher(HASHER_TOKEN, hasherClone(state), this[HASHER_ALGO], this[HASHER_BYTE_LEN]);
+  }
+}
+
+Object.freeze(Hasher.prototype);
+
 async function consumeStream(createHasher, stream) {
+  if (stream == null || typeof stream === 'string') {
+    throw new TypeError('Stream must be an iterable or async iterable of chunks, not a string');
+  }
   const hasher = createHasher();
   for await (const chunk of stream) {
     hasher.update(chunk);
@@ -173,64 +217,193 @@ async function consumeStream(createHasher, stream) {
   return hasher;
 }
 
-function buildDefaultHashFunction(name, byteLength, raw, newHasher) {
-  const rawHash = raw.hash;
-  const rawHashHex = raw.hashHex;
-  const rawHashInto = raw.hashInto;
+// =========================================================================
+// Unified HashFunction builder (supports both V8 Fast API and N-API bundles)
+// =========================================================================
+function buildHashFunctionV8(name, algoId, byteLength, bundle, isDefault) {
+  const {
+    hashView,
+    hashBin,
+    hashStr,
+    hashHex,
+    hashIntoBin,
+    hashIntoStr,
+    hashToPoolBin,
+    hashToPoolStr,
+    createHasher: rawCreateHasher,
+  } = bundle;
 
-  function hash(input) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHash(scratch, scratch.write(input, 0, 'utf8'));
+  let hash;
+  if (algoId === ALGO_XXH128) {
+    hash = function hash(input) {
+      if (typeof input === 'string') {
+        hashStr(input);
+      } else {
+        hashBin(input);
       }
-      return rawHash(bufferFrom(input, 'utf8'));
-    }
-    return rawHash(input);
+      return (xxh128Out[1] << 64n) | xxh128Out[0];
+    };
+  } else if (hashView) {
+    hash = function hash(input) {
+      if (isView(input) && input.byteLength > 0) {
+        return hashView(input);
+      }
+      if (typeof input === 'string') {
+        return hashStr(input);
+      }
+      return hashBin(input);
+    };
+  } else {
+    hash = function hash(input) {
+      if (typeof input === 'string') {
+        return hashStr(input);
+      }
+      return hashBin(input);
+    };
   }
 
-  function hashHex(input) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashHex(scratch, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashHex(bufferFrom(input, 'utf8'));
-    }
-    return rawHashHex(input);
-  }
-
-  function hashInto(input, out, offset) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashInto(scratch, out, offset, scratch.write(input, 0, 'utf8'));
-      }
-      const buf = bufferFrom(input, 'utf8');
-      return offset === undefined
-        ? rawHashInto(buf, out)
-        : rawHashInto(buf, out, offset);
-    }
-    return offset === undefined
-      ? rawHashInto(input, out)
-      : rawHashInto(input, out, offset);
+  function hashHexFn(input) {
+    return hashHex(input);
   }
 
   function hashBytes(input) {
-    const out = allocUnsafe(byteLength);
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashInto(scratch, out, 0, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashInto(bufferFrom(input, 'utf8'), out);
+    const off = allocPoolOffset(byteLength);
+    const pool = bytesPool;
+    if (typeof input === 'string') {
+      hashToPoolStr(input, off);
+    } else {
+      hashToPoolBin(input, off);
     }
-    return rawHashInto(input, out);
+    return pool.subarray(off, off + byteLength);
   }
 
-  function createHasher() {
-    return newHasher(undefined, undefined);
+  function hashInto(input, out, offset = 0) {
+    validateOffset(offset);
+    if (typeof input === 'string') {
+      hashIntoStr(input, out, offset);
+    } else {
+      hashIntoBin(input, out, offset);
+    }
+    return out;
   }
+
+  const createHasher = isDefault
+    ? function createHasher() {
+        return new Hasher(HASHER_TOKEN, rawCreateHasher(algoId), algoId, byteLength);
+      }
+    : function createHasher() {
+        return new Hasher(HASHER_TOKEN, rawCreateHasher(), algoId, byteLength);
+      };
+
+  async function hashStream(stream) {
+    return (await consumeStream(createHasher, stream)).digest();
+  }
+
+  async function hashStreamHex(stream) {
+    return (await consumeStream(createHasher, stream)).digestHex();
+  }
+
+  async function hashStreamBytes(stream) {
+    return (await consumeStream(createHasher, stream)).digestBytes();
+  }
+
+  return Object.freeze({
+    name,
+    byteLength,
+    hash,
+    hashHex: hashHexFn,
+    hashBytes,
+    hashInto,
+    hashStream,
+    hashStreamHex,
+    hashStreamBytes,
+    createHasher,
+  });
+}
+
+function buildHashFunctionNapi(name, algoId, byteLength, bundle, isDefault) {
+  const {
+    hashBin,
+    hashStrShort,
+    hashScratch,
+    hashStrLong,
+    hashHexBin,
+    hashHexStrShort,
+    hashHexScratch,
+    hashHexStrLong,
+    hashIntoBin,
+    hashIntoStrShort,
+    hashIntoScratch,
+    hashIntoStrLong,
+    hashToPoolBin,
+    hashToPoolStrShort,
+    hashToPoolScratch,
+    hashToPoolStrLong,
+    createHasher: rawCreateHasher,
+  } = bundle;
+
+  function hash(input) {
+    if (typeof input === 'string') {
+      const slen = input.length;
+      if (slen <= NAPI_STR_SHORT_MAX) return hashStrShort(input);
+      if (slen <= NAPI_STR_SCRATCH_MAX_UNITS) return hashScratch(writeStrToScratch(input));
+      return hashBin(bufferFrom(input, 'utf8'));
+    }
+    return hashBin(input);
+  }
+
+  function hashHex(input) {
+    if (typeof input === 'string') {
+      const slen = input.length;
+      if (slen <= NAPI_STR_SHORT_MAX) return hashHexStrShort(input);
+      if (slen <= NAPI_STR_SCRATCH_MAX_UNITS) return hashHexScratch(writeStrToScratch(input));
+      return hashHexBin(bufferFrom(input, 'utf8'));
+    }
+    return hashHexBin(input);
+  }
+
+  function hashBytes(input) {
+    const off = allocPoolOffset(byteLength);
+    const pool = bytesPool;
+    if (typeof input === 'string') {
+      const slen = input.length;
+      if (slen <= NAPI_STR_SHORT_MAX) {
+        hashToPoolStrShort(input, off);
+      } else if (slen <= NAPI_STR_SCRATCH_MAX_UNITS) {
+        hashToPoolScratch(writeStrToScratch(input), off);
+      } else {
+        hashToPoolBin(bufferFrom(input, 'utf8'), off);
+      }
+    } else {
+      hashToPoolBin(input, off);
+    }
+    return pool.subarray(off, off + byteLength);
+  }
+
+  function hashInto(input, out, offset = 0) {
+    validateOffset(offset);
+    if (typeof input === 'string') {
+      const slen = input.length;
+      if (slen <= NAPI_STR_SHORT_MAX) {
+        hashIntoStrShort(input, out, offset);
+      } else if (slen <= NAPI_STR_SCRATCH_MAX_UNITS) {
+        hashIntoScratch(writeStrToScratch(input), out, offset);
+      } else {
+        hashIntoBin(bufferFrom(input, 'utf8'), out, offset);
+      }
+    } else {
+      hashIntoBin(input, out, offset);
+    }
+    return out;
+  }
+
+  const createHasher = isDefault
+    ? function createHasher() {
+        return new Hasher(HASHER_TOKEN, rawCreateHasher(algoId), algoId, byteLength);
+      }
+    : function createHasher() {
+        return new Hasher(HASHER_TOKEN, rawCreateHasher(), algoId, byteLength);
+      };
 
   async function hashStream(stream) {
     return (await consumeStream(createHasher, stream)).digest();
@@ -258,178 +431,19 @@ function buildDefaultHashFunction(name, byteLength, raw, newHasher) {
   });
 }
 
-function buildSeededHashFunction(name, byteLength, raw, newHasher, seed) {
-  const rawHashSeeded = raw.hashSeeded;
-  const rawHashHexSeeded = raw.hashHexSeeded;
-  const rawHashIntoSeeded = raw.hashIntoSeeded;
+const buildHashFunction = IS_V8_ENGINE ? buildHashFunctionV8 : buildHashFunctionNapi;
 
-  function hash(input) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashSeeded(scratch, seed, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashSeeded(bufferFrom(input, 'utf8'), seed);
-    }
-    return rawHashSeeded(input, seed);
-  }
-
-  function hashHex(input) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashHexSeeded(scratch, seed, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashHexSeeded(bufferFrom(input, 'utf8'), seed);
-    }
-    return rawHashHexSeeded(input, seed);
-  }
-
-  function hashInto(input, out, offset) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashIntoSeeded(scratch, seed, out, offset, scratch.write(input, 0, 'utf8'));
-      }
-      const buf = bufferFrom(input, 'utf8');
-      return offset === undefined
-        ? rawHashIntoSeeded(buf, seed, out)
-        : rawHashIntoSeeded(buf, seed, out, offset);
-    }
-    return offset === undefined
-      ? rawHashIntoSeeded(input, seed, out)
-      : rawHashIntoSeeded(input, seed, out, offset);
-  }
-
-  function hashBytes(input) {
-    const out = allocUnsafe(byteLength);
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashIntoSeeded(scratch, seed, out, 0, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashIntoSeeded(bufferFrom(input, 'utf8'), seed, out);
-    }
-    return rawHashIntoSeeded(input, seed, out);
-  }
-
-  function createHasher() {
-    return newHasher(seed, undefined);
-  }
-
-  async function hashStream(stream) {
-    return (await consumeStream(createHasher, stream)).digest();
-  }
-
-  async function hashStreamHex(stream) {
-    return (await consumeStream(createHasher, stream)).digestHex();
-  }
-
-  async function hashStreamBytes(stream) {
-    return (await consumeStream(createHasher, stream)).digestBytes();
-  }
-
-  return Object.freeze({
-    name,
-    byteLength,
-    hash,
-    hashHex,
-    hashBytes,
-    hashInto,
-    hashStream,
-    hashStreamHex,
-    hashStreamBytes,
-    createHasher,
-  });
-}
-
-function buildSecretHashFunction(name, byteLength, raw, newHasher, secret, seed) {
-  const rawHashSecret = raw.hashSecret;
-  const rawHashHexSecret = raw.hashHexSecret;
-  const rawHashIntoSecret = raw.hashIntoSecret;
-
-  function hash(input) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashSecret(scratch, secret, seed, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashSecret(bufferFrom(input, 'utf8'), secret, seed);
-    }
-    return rawHashSecret(input, secret, seed);
-  }
-
-  function hashHex(input) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashHexSecret(scratch, secret, seed, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashHexSecret(bufferFrom(input, 'utf8'), secret, seed);
-    }
-    return rawHashHexSecret(input, secret, seed);
-  }
-
-  function hashInto(input, out, offset) {
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashIntoSecret(scratch, secret, seed, out, offset, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashIntoSecret(bufferFrom(input, 'utf8'), secret, seed, out, offset);
-    }
-    return rawHashIntoSecret(input, secret, seed, out, offset);
-  }
-
-  function hashBytes(input) {
-    const out = allocUnsafe(byteLength);
-    if (typeof input === 'string' && input.length > STR_NATIVE_THRESHOLD) {
-      if (input.length <= STR_SCRATCH_MAX_UNITS) {
-        const scratch = getStrScratch();
-        return rawHashIntoSecret(scratch, secret, seed, out, 0, scratch.write(input, 0, 'utf8'));
-      }
-      return rawHashIntoSecret(bufferFrom(input, 'utf8'), secret, seed, out, 0);
-    }
-    return rawHashIntoSecret(input, secret, seed, out, 0);
-  }
-
-  function createHasher() {
-    return newHasher(seed, secret);
-  }
-
-  async function hashStream(stream) {
-    return (await consumeStream(createHasher, stream)).digest();
-  }
-
-  async function hashStreamHex(stream) {
-    return (await consumeStream(createHasher, stream)).digestHex();
-  }
-
-  async function hashStreamBytes(stream) {
-    return (await consumeStream(createHasher, stream)).digestBytes();
-  }
-
-  return Object.freeze({
-    name,
-    byteLength,
-    hash,
-    hashHex,
-    hashBytes,
-    hashInto,
-    hashStream,
-    hashStreamHex,
-    hashStreamBytes,
-    createHasher,
-  });
-}
-
-function buildAlgorithm(name, byteLength, stateSize, raw, is32, supportsSecret) {
-  const newHasher = makeHasherClass(byteLength, stateSize, raw, supportsSecret);
-  const base = buildDefaultHashFunction(name, byteLength, raw, newHasher);
+function buildAlgorithm(name, algoId, byteLength, defaultBundle, is32, supportsSecret) {
+  const base = buildHashFunction(name, algoId, byteLength, defaultBundle, true);
 
   function withSeed(seed) {
     const validated = is32 ? validateSeed32(seed) : validateSeed64(seed);
-    return buildSeededHashFunction(name, byteLength, raw, newHasher, validated);
+    if (is32 ? validated === 0 : validated === 0n) {
+      // Zero seed is mathematically identical to unseeded default; reuse default fast path
+      return buildHashFunction(name, algoId, byteLength, defaultBundle, true);
+    }
+    const boundBundle = binding.bindSeed(algoId, validated);
+    return buildHashFunction(name, algoId, byteLength, boundBundle, false);
   }
 
   if (!supportsSecret) {
@@ -448,10 +462,15 @@ function buildAlgorithm(name, byteLength, stateSize, raw, is32, supportsSecret) 
     });
   }
 
-  function withSecret(secret, seed) {
-    const secretCopy = copySecret(secret);
-    const validatedSeed = seed === undefined ? undefined : validateSeed64(seed);
-    return buildSecretHashFunction(name, byteLength, raw, newHasher, secretCopy, validatedSeed);
+  function withSecret(secret) {
+    const boundBundle = binding.bindSecret(algoId, secret);
+    return buildHashFunction(name, algoId, byteLength, boundBundle, false);
+  }
+
+  function withSecretAndSeed(secret, seed) {
+    const validatedSeed = validateSeed64(seed);
+    const boundBundle = binding.bindSecretAndSeed(algoId, secret, validatedSeed);
+    return buildHashFunction(name, algoId, byteLength, boundBundle, false);
   }
 
   return Object.freeze({
@@ -467,13 +486,14 @@ function buildAlgorithm(name, byteLength, stateSize, raw, is32, supportsSecret) 
     createHasher: base.createHasher,
     withSeed,
     withSecret,
+    withSecretAndSeed,
   });
 }
 
-const xxh32 = buildAlgorithm('xxh32', 4, stateSize32, binding.xxh32, true, false);
-const xxh64 = buildAlgorithm('xxh64', 8, stateSize64, binding.xxh64, false, false);
-const xxh3 = buildAlgorithm('xxh3', 8, stateSize3, binding.xxh3, false, true);
-const xxh128 = buildAlgorithm('xxh128', 16, stateSize3, binding.xxh128, false, true);
+const xxh32 = buildAlgorithm('xxh32', ALGO_XXH32, 4, binding.xxh32, true, false);
+const xxh64 = buildAlgorithm('xxh64', ALGO_XXH64, 8, binding.xxh64, false, false);
+const xxh3 = buildAlgorithm('xxh3', ALGO_XXH3, 8, binding.xxh3, false, true);
+const xxh128 = buildAlgorithm('xxh128', ALGO_XXH128, 16, binding.xxh128, false, true);
 
 module.exports = Object.freeze({
   xxh32,

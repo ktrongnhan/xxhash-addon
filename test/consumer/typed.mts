@@ -19,6 +19,12 @@ const seededLiteralLen: 8 = xxh3.withSeed(42n).byteLength;
 const hasher: Hasher<bigint> = seeded.createHasher().update('a').reset();
 const cloned: Hasher<bigint> = hasher.clone();
 
+const secret = Buffer.alloc(136, 0x5a);
+const withSec3: HashFunction<bigint, 'xxh3', 8> = xxh3.withSecret(secret);
+const withSecSeed3: HashFunction<bigint, 'xxh3', 8> = xxh3.withSecretAndSeed(secret, 42n);
+const withSec128: HashFunction<bigint, 'xxh128', 16> = xxh128.withSecret(secret);
+const withSecSeed128: HashFunction<bigint, 'xxh128', 16> = xxh128.withSecretAndSeed(secret, 42n);
+
 if (
   typeof int32 !== 'number' ||
   typeof int64 !== 'bigint' ||
@@ -32,7 +38,11 @@ if (
   etagCb('abc') !== xxh3.hashHex('abc') ||
   seededLiteralName !== 'xxh3' ||
   seededLiteralLen !== 8 ||
-  cloned.digest() !== seeded.hash(Buffer.alloc(0))
+  cloned.digest() !== seeded.hash(Buffer.alloc(0)) ||
+  typeof withSec3.hash('abc') !== 'bigint' ||
+  withSecSeed3.hash('abc') !== seeded.hash('abc') ||
+  typeof withSec128.hash('abc') !== 'bigint' ||
+  withSecSeed128.hash('abc') !== xxh128.withSeed(42n).hash('abc')
 ) {
   throw new Error('Unexpected v3 TypeScript consumer check result');
 }

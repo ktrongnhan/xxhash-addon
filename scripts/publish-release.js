@@ -11,7 +11,47 @@ const {
   waitAndVerify,
 } = require('./verify-release.js');
 
-async function publishOrResumePackage(pkgDir, publishFn, verifyOptions) {
+const SLSA_V1 = 'https://slsa.dev/provenance/v1';
+
+async function verifyAttestationMatchesCommit(published, expectedRepo, expectedSha) {
+  if (!expectedRepo || !expectedSha) return false;
+  const attUrl = published?.dist?.attestations?.url;
+  if (typeof attUrl !== 'string' || !attUrl.startsWith('https://')) return false;
+
+  const res = await fetch(attUrl, { signal: AbortSignal.timeout(30000) });
+  if (!res.ok) return false;
+  const body = await res.json();
+  const list = Array.isArray(body?.attestations) ? body.attestations : [];
+  const expectedRepoUrl = `https://github.com/${expectedRepo}`;
+
+  for (const item of list) {
+    if (item?.predicateType !== SLSA_V1) continue;
+    const rawPayload = item?.bundle?.dsseEnvelope?.payload;
+    if (typeof rawPayload !== 'string') continue;
+    let stmt;
+    try {
+      stmt = JSON.parse(Buffer.from(rawPayload, 'base64').toString('utf8'));
+    } catch {
+      continue;
+    }
+    if (stmt?.predicateType !== SLSA_V1) continue;
+    const wfRepo = stmt?.predicate?.buildDefinition?.externalParameters?.workflow?.repository;
+    const deps = Array.isArray(stmt?.predicate?.buildDefinition?.resolvedDependencies)
+      ? stmt.predicate.buildDefinition.resolvedDependencies
+      : [];
+    const matchesDep = deps.some((dep) => {
+      const uri = String(dep?.uri || '');
+      const sha = dep?.digest?.gitCommit || dep?.digest?.sha1;
+      return uri.includes(expectedRepoUrl) && sha === expectedSha;
+    });
+    if (wfRepo === expectedRepoUrl && matchesDep) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function publishOrResumePackage(pkgDir, publishFn, verifyOptions = {}) {
   const { name, version } = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
   const tgzPath = path.join(pkgDir, tarballFilename(name, version));
   const integrity = computeIntegrity(tgzPath);
@@ -20,9 +60,26 @@ async function publishOrResumePackage(pkgDir, publishFn, verifyOptions) {
   const existing = await fetch(registryUrl(name, version), { signal: AbortSignal.timeout(30000) });
   if (existing.status === 200) {
     const published = await existing.json();
+    if (published?.dist?.integrity === integrity) {
+      verifyMetadata(published, name, version, integrity);
+      console.log(`Skipping ${name}@${version}: already published on npm with matching integrity and provenance.`);
+      return 'skipped';
+    }
+    // Fresh-dispatch resume after a runner/toolchain update may rebuild a slightly
+    // different binary hash from the exact same Git commit. Accept skip ONLY if
+    // SLSA v1 provenance confirms the published artifact came from this repo + commit SHA.
+    const expectedRepo = verifyOptions.expectedRepo ?? process.env.GITHUB_REPOSITORY ?? '';
+    const expectedSha = verifyOptions.expectedSha ?? process.env.GITHUB_SHA ?? '';
+    if (
+      published?.dist?.attestations?.provenance?.predicateType === SLSA_V1 &&
+      (await verifyAttestationMatchesCommit(published, expectedRepo, expectedSha))
+    ) {
+      console.log(
+        `Skipping ${name}@${version}: already published on npm with verified SLSA provenance for ${expectedRepo}@${expectedSha}.`
+      );
+      return 'skipped';
+    }
     verifyMetadata(published, name, version, integrity);
-    console.log(`Skipping ${name}@${version}: already published on npm with matching integrity and provenance.`);
-    return 'skipped';
   }
   if (existing.status !== 404) {
     await existing.body?.cancel();
@@ -58,4 +115,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { publishOrResumePackage, tarballFilename };
+module.exports = { publishOrResumePackage, tarballFilename, verifyAttestationMatchesCommit };

@@ -17,41 +17,47 @@ jobs:
           - runner: ubuntu-latest
             os_label: linux-x64
             cc: gcc
+            cxx: g++
             node_version: 24
           # Linux x86_64 - Clang
           - runner: ubuntu-latest
             os_label: linux-x64
             cc: clang
+            cxx: clang++
             node_version: 24
           # Linux ARM64 - GCC
           - runner: ubuntu-24.04-arm
             os_label: linux-arm64
             cc: gcc
+            cxx: g++
             node_version: 24
           # Linux ARM64 - Clang
           - runner: ubuntu-24.04-arm
             os_label: linux-arm64
             cc: clang
+            cxx: clang++
             node_version: 24
           # macOS ARM64 - Clang
           - runner: macos-latest
             os_label: macos-arm64
             cc: clang
+            cxx: clang++
             node_version: 24
           # macOS x86_64 - Clang
           - runner: macos-15-intel
             os_label: macos-x64
             cc: clang
+            cxx: clang++
             node_version: 24
-          # Windows x86_64 - MSVC
+          # Windows x86_64 - ClangCL (matches shipped release prebuilds)
           - runner: windows-latest
             os_label: win-x64
-            cc: msvc
+            cc: clang-cl
             node_version: 24
-          # Windows ARM64 - MSVC
+          # Windows ARM64 - ClangCL (matches shipped release prebuilds)
           - runner: windows-11-arm
             os_label: win-arm64
-            cc: msvc
+            cc: clang-cl
             node_version: 24
 
     name: Bench ${{ matrix.os_label }} ${{ matrix.cc }} Node ${{ matrix.node_version }}
@@ -70,32 +76,56 @@ jobs:
         if: matrix.cc == 'clang' && startsWith(matrix.runner, 'ubuntu')
         run: sudo apt-get update && sudo apt-get install -y clang
 
+      - name: Ensure ClangCL toolset (Windows)
+        if: matrix.cc == 'clang-cl'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
+
       - name: Detect compiler version (Unix)
-        if: matrix.cc != 'msvc'
+        if: matrix.cc != 'clang-cl'
         id: compiler_unix
         run: |
           VERSION=$(${{ matrix.cc }} --version | head -1)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Detect compiler version (Windows)
-        if: matrix.cc == 'msvc'
+      - name: Detect compiler version (Windows ClangCL)
+        if: matrix.cc == 'clang-cl'
         id: compiler_win
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsVersion = & $vswhere -latest -property installationVersion
-          echo "version=MSVC $vsVersion" >> $env:GITHUB_OUTPUT
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangCl = Get-ChildItem -Path "$vsPath\VC\Tools\Llvm" -Recurse -Filter "clang-cl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($clangCl) {
+            $verLine = & $clangCl.FullName --version | Select-Object -First 1
+            if ($verLine -match '(\d+\.\d+\.\d+)') {
+              echo "version=ClangCL $($Matches[1])" >> $env:GITHUB_OUTPUT
+            } else {
+              echo "version=ClangCL $verLine" >> $env:GITHUB_OUTPUT
+            }
+          } else {
+            echo "version=ClangCL" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Build
         run: npm run build
         env:
-          CC: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
-          CXX: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
+          CC: ${{ matrix.cc != 'clang-cl' && matrix.cc || '' }}
+          CXX: ${{ matrix.cc != 'clang-cl' && matrix.cxx || '' }}
+          USE_CLANG_CL: ${{ matrix.cc == 'clang-cl' && '1' || '0' }}
 
       - name: Run benchmark
         shell: bash
         env:
-          BENCHMARK_COMPILER: ${{ matrix.cc != 'msvc' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
+          BENCHMARK_COMPILER: ${{ matrix.cc != 'clang-cl' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
           BENCHMARK_OUTPUT: benchmark-results.json
         run: node benchmark.js
 

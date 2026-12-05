@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { xxh32, xxh64, xxh3, xxh128 } = require('../index.cjs');
+const loadBinding = require('../lib/load-binding.cjs');
 
 const SIZES = [0, 16, 32, 64, 240, 256, 1024, 4096, 16384, 65536, 262144, 1048576];
 
@@ -39,7 +40,7 @@ function measureNs(fn) {
     fn(n);
     const ms = performance.now() - t0;
     if (ms >= 5) {
-      n = Math.max(16, Math.round((n * 25) / ms));
+      n = Math.max(16, Math.round((n * 30) / ms));
       break;
     }
     n *= 4;
@@ -62,35 +63,44 @@ function fmtSize(s) {
 }
 
 function main() {
-  console.log(`Node ${process.version} | ${process.platform} ${process.arch}`);
+  const engine = loadBinding().engine || 'unknown';
+  console.log(`Node ${process.version} | ${process.platform} ${process.arch} | engine=${engine}`);
   const rawC = compileAndRunRawC();
 
+  const secret = Buffer.alloc(192, 0x5a);
   const xxh3Seeded = xxh3.withSeed(42n);
+  const xxh3Secret = xxh3.withSecret(secret);
+  const xxh3SecSeed = xxh3.withSecretAndSeed(secret, 42n);
   const out8 = Buffer.alloc(8);
   const out16 = Buffer.alloc(16);
 
-  console.log('\n=== XXH3 One-Shot vs Raw C (ns/op, lower is better) ===');
+  console.log('\n=== XXH3 One-Shot vs Raw C & zlib.crc32 (ns/op, lower is better) ===');
   console.log(
-    'Size'.padEnd(8) +
-    'rawC'.padStart(10) +
-    'hash(int)'.padStart(11) +
-    'delta'.padStart(9) +
-    'hashHex'.padStart(10) +
-    'hashInto'.padStart(10) +
-    'hashBytes'.padStart(11) +
+    'Size'.padEnd(7) +
+    'rawC'.padStart(9) +
+    'hash'.padStart(9) +
+    'delta'.padStart(8) +
+    'crc32'.padStart(9) +
+    'vsCRC'.padStart(8) +
+    'hashHex'.padStart(9) +
+    'hashInto'.padStart(9) +
+    'hashBytes'.padStart(10) +
     'withSeed'.padStart(10) +
-    'rawSeedN'.padStart(10) +
-    'md5'.padStart(10) +
-    'crc32'.padStart(10)
+    'rawSeedO'.padStart(10) +
+    'withSec'.padStart(9) +
+    'md5'.padStart(9)
   );
-  console.log('-'.repeat(109));
+  console.log('-'.repeat(116));
 
   const hInt = xxh3.hash;
   const hHex = xxh3.hashHex;
   const hInto = xxh3.hashInto;
   const hBytes = xxh3.hashBytes;
   const hSeed = xxh3Seeded.hash;
+  const hSec = xxh3Secret.hash;
+  const hSecSeed = xxh3SecSeed.hash;
 
+  let allBeatCrc = true;
   for (const size of SIZES) {
     const buf = Buffer.alloc(size);
     for (let i = 0; i < size; i++) buf[i] = (i * 31 + 17) & 0xff;
@@ -101,23 +111,30 @@ function main() {
     const tInto = measureNs((n) => { for (let i = 0; i < n; i++) hInto(buf, out8); });
     const tBytes = measureNs((n) => { let x; for (let i = 0; i < n; i++) x = hBytes(buf); return x; });
     const tSeed = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hSeed(buf); return x; });
+    const tSec = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hSec(buf); return x; });
     const tMd5 = measureNs((n) => { let x = ''; for (let i = 0; i < n; i++) x = crypto.hash('md5', buf); return x; });
     const tCrc = measureNs((n) => { let x = 0; for (let i = 0; i < n; i++) x = zlib.crc32(buf); return x; });
 
+    const vsCrc = tCrc / tInt;
+    if (tInt >= tCrc) allBeatCrc = false;
+
     console.log(
-      fmtSize(size).padEnd(8) +
-      c.xxh3.toFixed(1).padStart(10) +
-      tInt.toFixed(1).padStart(11) +
-      `+${(tInt - c.xxh3).toFixed(1)}`.padStart(9) +
-      tHex.toFixed(1).padStart(10) +
-      tInto.toFixed(1).padStart(10) +
-      tBytes.toFixed(1).padStart(11) +
+      fmtSize(size).padEnd(7) +
+      c.xxh3.toFixed(1).padStart(9) +
+      tInt.toFixed(1).padStart(9) +
+      `+${(tInt - c.xxh3).toFixed(1)}`.padStart(8) +
+      tCrc.toFixed(1).padStart(9) +
+      `${vsCrc.toFixed(2)}x`.padStart(8) +
+      tHex.toFixed(1).padStart(9) +
+      tInto.toFixed(1).padStart(9) +
+      tBytes.toFixed(1).padStart(10) +
       tSeed.toFixed(1).padStart(10) +
-      c.xxh3SeedNaive.toFixed(1).padStart(10) +
-      tMd5.toFixed(1).padStart(10) +
-      tCrc.toFixed(1).padStart(10)
+      c.xxh3SeedOpt.toFixed(1).padStart(10) +
+      tSec.toFixed(1).padStart(9) +
+      tMd5.toFixed(1).padStart(9)
     );
   }
+  console.log(`zlib.crc32 target (${engine}): ${allBeatCrc ? 'PASS (xxh3 beats crc32 at all sizes)' : 'NOTE (some sizes >= crc32)'}`);
 
   console.log('\n=== All 4 Algorithms @ 32B / 1KB / 64KB / 1MB (addon hash() vs raw C, ns/op) ===');
   for (const size of [32, 1024, 65536, 1048576]) {
@@ -138,28 +155,50 @@ function main() {
     );
   }
 
-  console.log('\n=== String Input Fast Path (flat strings, xxh3.hash(str) vs xxh3.hash(Buffer.from(str)), ns/op) ===');
-  for (const len of [16, 48, 64, 96, 256, 1024, 4096, 65536]) {
-    const str = Buffer.from('k'.repeat(len), 'utf8').toString('utf8');
+  console.log('\n=== String Input Fast Path (xxh3.hash(str) vs xxh3.hash(Buffer.from(str)), ns/op) ===');
+  const stringCases = [
+    ['ascii 16B', Buffer.from('k'.repeat(16)).toString('utf8')],
+    ['ascii 48B', Buffer.from('k'.repeat(48)).toString('utf8')],
+    ['ascii 256B', Buffer.from('k'.repeat(256)).toString('utf8')],
+    ['ascii 1KB', Buffer.from('k'.repeat(1024)).toString('utf8')],
+    ['ascii 4KB', Buffer.from('k'.repeat(4096)).toString('utf8')],
+    ['ascii 64KB', Buffer.from('k'.repeat(65536)).toString('utf8')],
+    ['ascii 128KB', Buffer.from('k'.repeat(131072)).toString('utf8')],
+    ['ConsString 128B', 'a'.repeat(64) + 'b'.repeat(64)],
+    ['Latin1 64B', 'é'.repeat(64)],
+    ['UTF-16 64ch', '日'.repeat(64)],
+  ];
+  for (const [label, str] of stringCases) {
     const tDirect = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hInt(str); return x; });
     const tViaBuf = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hInt(Buffer.from(str)); return x; });
-    console.log(`str(${String(len).padStart(5)}B): direct=${tDirect.toFixed(1)}ns | Buffer.from=${tViaBuf.toFixed(1)}ns (${(tViaBuf / tDirect).toFixed(2)}x speedup)`);
+    console.log(`${label.padEnd(16)}: direct=${tDirect.toFixed(1).padStart(7)}ns | Buffer.from=${tViaBuf.toFixed(1).padStart(7)}ns (${(tViaBuf / tDirect).toFixed(2)}x speedup)`);
   }
 
-  console.log('\n=== Seeded & Streaming Hot-Path Ratios @ 32B (ns/op) ===');
+  console.log('\n=== Seeded, Secret & Streaming Hot-Path Ratios @ 32B (ns/op) ===');
   const b32 = Buffer.alloc(32, 0xab);
   const h3 = xxh3.createHasher();
+  const h32s = xxh32.createHasher();
+  const h64s = xxh64.createHasher();
+  const h128s = xxh128.createHasher();
   const tDefault = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hInt(b32); return x; });
   const tSeedReused = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hSeed(b32); return x; });
-  const tSeedFresh = measureNs((n) => { let x = ''; for (let i = 0; i < n; i++) x = xxh3.withSeed(BigInt(i)).hashHex(b32); return x; });
-  const tUpdate = measureNs((n) => { for (let i = 0; i < n; i++) h3.update(b32); });
+  const tSecReused = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hSec(b32); return x; });
+  const tSecSeedReused = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hSecSeed(b32); return x; });
+  const tUpdate3 = measureNs((n) => { for (let i = 0; i < n; i++) h3.update(b32); });
+  const tUpdate32 = measureNs((n) => { for (let i = 0; i < n; i++) h32s.update(b32); });
+  const tUpdate64 = measureNs((n) => { for (let i = 0; i < n; i++) h64s.update(b32); });
+  const tUpdate128 = measureNs((n) => { for (let i = 0; i < n; i++) h128s.update(b32); });
   const tDigest = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = h3.digest(); return x; });
+  const tReset = measureNs((n) => { for (let i = 0; i < n; i++) h3.reset(); });
   const tFullStream = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = xxh3.createHasher().update(b32).digest(); return x; });
+
   console.log(`xxh3.hash(32B)                     : ${tDefault.toFixed(1)} ns`);
   console.log(`xxh3.withSeed(42n).hash(32B)       : ${tSeedReused.toFixed(1)} ns (${(tSeedReused / tDefault).toFixed(2)}x of default)`);
-  console.log(`xxh3.withSeed(i).hashHex(32B)      : ${tSeedFresh.toFixed(1)} ns`);
-  console.log(`hasher.update(32B)                 : ${tUpdate.toFixed(1)} ns (${(tUpdate / tDefault).toFixed(2)}x of default)`);
-  console.log(`hasher.digest()                    : ${tDigest.toFixed(1)} ns (${(tDigest / tDefault).toFixed(2)}x of default)`);
+  console.log(`xxh3.withSecret(s).hash(32B)       : ${tSecReused.toFixed(1)} ns (${(tSecReused / tDefault).toFixed(2)}x of default)`);
+  console.log(`xxh3.withSecretAndSeed.hash(32B)   : ${tSecSeedReused.toFixed(1)} ns (${(tSecSeedReused / tDefault).toFixed(2)}x of default)`);
+  console.log(`hasher.update(32B) [3/32/64/128]   : ${tUpdate3.toFixed(1)} / ${tUpdate32.toFixed(1)} / ${tUpdate64.toFixed(1)} / ${tUpdate128.toFixed(1)} ns`);
+  console.log(`hasher.digest()                    : ${tDigest.toFixed(1)} ns`);
+  console.log(`hasher.reset()                     : ${tReset.toFixed(1)} ns`);
   console.log(`createHasher().update(32B).digest(): ${tFullStream.toFixed(1)} ns`);
 }
 

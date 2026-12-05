@@ -4,6 +4,28 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { PLATFORMS } = require('./platforms.js');
 
+const PLATFORM_INDEX_CJS = `'use strict';
+
+const path = require('node:path');
+const fs = require('node:fs');
+
+function load(abi, useV8) {
+  if (useV8 && abi) {
+    const v8Path = path.join(__dirname, \`addon-v8-\${abi}.node\`);
+    if (fs.existsSync(v8Path)) {
+      try {
+        return require(v8Path);
+      } catch (_) {
+        // Fall back to universal Node-API v8 binary on ABI mismatch.
+      }
+    }
+  }
+  return require(path.join(__dirname, 'addon-napi.node'));
+}
+
+module.exports = { load };
+`;
+
 function generatePlatformPackages(options = {}) {
   const rootDir = options.rootDir || process.cwd();
   const prebuildsDir = options.prebuildsDir || path.join(rootDir, 'prebuilds');
@@ -30,23 +52,36 @@ function generatePlatformPackages(options = {}) {
 
   const generated = [];
   for (const spec of selected) {
-    const srcBinary = path.join(prebuildsDir, spec.target, 'addon.node');
-    if (!fs.existsSync(srcBinary)) {
-      throw new Error(`Missing prebuilt binary: ${srcBinary}`);
+    const targetPrebuildDir = path.join(prebuildsDir, spec.target);
+    const srcNapi = path.join(targetPrebuildDir, 'addon-napi.node');
+    if (!fs.existsSync(srcNapi)) {
+      throw new Error(`Missing prebuilt N-API binary: ${srcNapi}`);
     }
 
+    const v8Binaries = fs
+      .readdirSync(targetPrebuildDir)
+      .filter((name) => /^addon-v8-\d+\.node$/.test(name))
+      .sort();
+
     const pkgDir = path.join(outDir, spec.target);
+    fs.rmSync(pkgDir, { recursive: true, force: true });
     fs.mkdirSync(pkgDir, { recursive: true });
-    fs.copyFileSync(srcBinary, path.join(pkgDir, 'addon.node'));
+
+    fs.writeFileSync(path.join(pkgDir, 'index.cjs'), PLATFORM_INDEX_CJS, 'utf8');
+    fs.copyFileSync(srcNapi, path.join(pkgDir, 'addon-napi.node'));
+    for (const v8File of v8Binaries) {
+      fs.copyFileSync(path.join(targetPrebuildDir, v8File), path.join(pkgDir, v8File));
+    }
     fs.copyFileSync(licensePath, path.join(pkgDir, 'LICENSE'));
     fs.copyFileSync(upstreamLicensePath, path.join(pkgDir, 'LICENSE-xxHash'));
 
+    const files = ['index.cjs', 'addon-napi.node', ...v8Binaries, 'LICENSE', 'LICENSE-xxHash'];
     const manifest = {
       name: spec.name,
       version: rootPkg.version,
-      description: `Prebuilt Node-API binary for xxhash-addon (${spec.target})`,
-      main: 'addon.node',
-      files: ['addon.node', 'LICENSE', 'LICENSE-xxHash'],
+      description: `Prebuilt native binaries (V8 Fast API + Node-API v8) for xxhash-addon (${spec.target})`,
+      main: 'index.cjs',
+      files,
       os: spec.os,
       cpu: spec.cpu,
       ...(spec.libc ? { libc: spec.libc } : {}),
@@ -65,7 +100,7 @@ function generatePlatformPackages(options = {}) {
       path.join(pkgDir, 'package.json'),
       JSON.stringify(manifest, null, 2) + '\n'
     );
-    generated.push({ ...spec, dir: pkgDir, version: rootPkg.version });
+    generated.push({ ...spec, dir: pkgDir, version: rootPkg.version, v8Binaries });
   }
 
   return generated;
@@ -89,8 +124,10 @@ if (require.main === module) {
   }
   const generated = generatePlatformPackages({ prebuildsDir, outDir, targets });
   for (const item of generated) {
-    console.log(`Generated ${item.name}@${item.version} -> ${item.dir}`);
+    console.log(
+      `Generated ${item.name}@${item.version} (${item.v8Binaries.length} V8 + 1 N-API) -> ${item.dir}`
+    );
   }
 }
 
-module.exports = { generatePlatformPackages };
+module.exports = { generatePlatformPackages, PLATFORM_INDEX_CJS };

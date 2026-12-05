@@ -38,6 +38,8 @@ function platformLabel(meta) {
 
 function compilerShort(compiler) {
   if (!compiler || compiler === 'unknown') return 'default';
+  const clangCl = compiler.match(/clang-?cl.*?(\d+\.\d+\.\d+)/i);
+  if (clangCl) return `ClangCL ${clangCl[1]}`;
   const gcc = compiler.match(/gcc.*?(\d+\.\d+\.\d+)/i);
   if (gcc) return `GCC ${gcc[1]}`;
   const appleClang = compiler.match(/Apple clang.*?(\d+\.\d+\.\d+)/i);

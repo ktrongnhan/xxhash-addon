@@ -24,6 +24,37 @@ function makePkgFixture(t, name, version = '3.0.0', content = `tgz:${name}`) {
   return { dir, integrity, metadata };
 }
 
+function makeAttestationBundle(repo, sha) {
+  const stmt = {
+    predicateType: 'https://slsa.dev/provenance/v1',
+    predicate: {
+      buildDefinition: {
+        externalParameters: {
+          workflow: { repository: `https://github.com/${repo}` },
+        },
+        resolvedDependencies: [
+          {
+            uri: `git+https://github.com/${repo}@refs/heads/master`,
+            digest: { gitCommit: sha },
+          },
+        ],
+      },
+    },
+  };
+  return {
+    attestations: [
+      {
+        predicateType: 'https://slsa.dev/provenance/v1',
+        bundle: {
+          dsseEnvelope: {
+            payload: Buffer.from(JSON.stringify(stmt)).toString('base64'),
+          },
+        },
+      },
+    ],
+  };
+}
+
 test('resumes safely by skipping already-published packages with matching integrity and provenance', async (t) => {
   const f1 = makePkgFixture(t, '@xxhash-addon/linux-x64-gnu');
   const f2 = makePkgFixture(t, '@xxhash-addon/darwin-arm64');
@@ -55,6 +86,69 @@ test('resumes safely by skipping already-published packages with matching integr
   assert.equal(await publishOrResumePackage(f2.dir, mockPublish, { delayMs: 0 }), 'published');
   assert.equal(await publishOrResumePackage(fMain.dir, mockPublish, { delayMs: 0 }), 'published');
   assert.deepEqual(publishCalls, ['@xxhash-addon/darwin-arm64', 'xxhash-addon']);
+});
+
+test('resumes fresh-dispatch rebuilds when integrity differs but SLSA provenance matches repo and commit SHA', async (t) => {
+  const f = makePkgFixture(t, '@xxhash-addon/linux-x64-gnu');
+  const attUrl = 'https://registry.npmjs.org/-/npm/v1/attestations/@xxhash-addon%2Flinux-x64-gnu@3.0.0';
+  const repo = 'ktrongnhan/xxhash-addon';
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+
+  const origFetch = global.fetch;
+  t.after(() => { global.fetch = origFetch; });
+  global.fetch = async (url) => {
+    if (url === attUrl) {
+      return new Response(JSON.stringify(makeAttestationBundle(repo, sha)), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      dist: {
+        integrity: 'sha512-rebuilt-by-updated-runner',
+        attestations: {
+          url: attUrl,
+          provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+        },
+      },
+    }), { status: 200 });
+  };
+
+  const result = await publishOrResumePackage(
+    f.dir,
+    () => { throw new Error('should not republish'); },
+    { expectedRepo: repo, expectedSha: sha }
+  );
+  assert.equal(result, 'skipped');
+});
+
+test('rejects mismatched integrity if SLSA provenance commit SHA does not match', async (t) => {
+  const f = makePkgFixture(t, '@xxhash-addon/linux-x64-gnu');
+  const attUrl = 'https://registry.npmjs.org/-/npm/v1/attestations/@xxhash-addon%2Flinux-x64-gnu@3.0.0';
+  const repo = 'ktrongnhan/xxhash-addon';
+
+  const origFetch = global.fetch;
+  t.after(() => { global.fetch = origFetch; });
+  global.fetch = async (url) => {
+    if (url === attUrl) {
+      return new Response(JSON.stringify(makeAttestationBundle(repo, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      dist: {
+        integrity: 'sha512-different-commit',
+        attestations: {
+          url: attUrl,
+          provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+        },
+      },
+    }), { status: 200 });
+  };
+
+  await assert.rejects(
+    () => publishOrResumePackage(
+      f.dir,
+      () => { throw new Error('should not publish'); },
+      { expectedRepo: repo, expectedSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }
+    ),
+    /must match the inspected package/
+  );
 });
 
 test('retries 404 responses after publishing until the registry serves the new version', async (t) => {
