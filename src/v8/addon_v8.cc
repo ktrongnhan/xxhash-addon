@@ -35,7 +35,7 @@ static void InitModule(
     v8::Local<v8::Context> context) {
   addon_init_x86_dispatch();
 
-  v8::Isolate* isolate = context->GetIsolate();
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
   auto* env = new EnvState();
   env->isolate = isolate;
 

@@ -122,6 +122,9 @@ jobs:
             $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
             & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
           }
+      - name: Upgrade node-gyp for Visual Studio 2026 support (Windows Node < 24)
+        if: startsWith(matrix.os, 'windows') && matrix.node_version < 24
+        run: npm install -g node-gyp@latest
       - name: Build both engines (V8 Fast API + N-API v8)
         run: npm run build
         env:

@@ -154,6 +154,10 @@ jobs:
             & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
           }
 
+      - name: Upgrade node-gyp for Visual Studio 2026 support (Windows Node < 24)
+        if: startsWith(matrix.runner, 'windows') && matrix.node_version < 24
+        run: npm install -g node-gyp@latest
+
       - name: Detect compiler version (Unix)
         if: matrix.cc != 'clang-cl'
         id: compiler_unix
@@ -168,9 +172,13 @@ jobs:
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -property installationPath
-          $clangCl = Get-ChildItem -Path "$vsPath\VC\Tools\Llvm" -Recurse -Filter "clang-cl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($clangCl) {
-            $verLine = & $clangCl.FullName --version | Select-Object -First 1
+          $archSub = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'ARM64' } else { 'x64' }
+          $clangCl = Join-Path $vsPath "VC\Tools\Llvm\$archSub\bin\clang-cl.exe"
+          if (-not (Test-Path $clangCl)) {
+            $clangCl = Join-Path $vsPath "VC\Tools\Llvm\bin\clang-cl.exe"
+          }
+          if (Test-Path $clangCl) {
+            $verLine = & $clangCl --version | Select-Object -First 1
             if ($verLine -match '(\d+\.\d+\.\d+)') {
               echo "version=ClangCL $($Matches[1])" >> $env:GITHUB_OUTPUT
             } else {

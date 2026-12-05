@@ -187,6 +187,7 @@ jobs:
       - name: Build & test V8 Fast API (Node 20)
         shell: bash
         run: |
+          if [ "${{ matrix.platform }}" = "win32" ]; then npm install -g node-gyp@latest; fi
           npm run build:v8
           npm run test:v8
           ABI=$(node -p "process.versions.modules")
@@ -201,6 +202,7 @@ jobs:
       - name: Build & test V8 Fast API (Node 22)
         shell: bash
         run: |
+          if [ "${{ matrix.platform }}" = "win32" ]; then npm install -g node-gyp@latest; fi
           npm run build:v8
           npm run test:v8
           ABI=$(node -p "process.versions.modules")
