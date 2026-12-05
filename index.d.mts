@@ -6,9 +6,13 @@ export type StreamInput = AsyncIterable<HashInput> | Iterable<HashInput>;
 export type Seed32 = number;
 export type Seed64 = bigint | number;
 
-export interface HashFunction<T extends number | bigint = number | bigint> {
-  readonly name: 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128';
-  readonly byteLength: 4 | 8 | 16;
+export interface HashFunction<
+  T extends number | bigint = number | bigint,
+  Name extends 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128' = 'xxh32' | 'xxh64' | 'xxh3' | 'xxh128',
+  ByteLength extends 4 | 8 | 16 = 4 | 8 | 16,
+> {
+  readonly name: Name;
+  readonly byteLength: ByteLength;
 
   hash(input: HashInput): T;
   hashHex(input: HashInput): string;
@@ -19,11 +23,14 @@ export interface HashFunction<T extends number | bigint = number | bigint> {
   hashStreamHex(stream: StreamInput): Promise<string>;
   hashStreamBytes(stream: StreamInput): Promise<Buffer>;
 
-  createHasher(): Hasher<T>;
+  createHasher(): Hasher<T, ByteLength>;
 }
 
-export interface Hasher<T extends number | bigint = number | bigint> {
-  readonly byteLength: 4 | 8 | 16;
+export interface Hasher<
+  T extends number | bigint = number | bigint,
+  ByteLength extends 4 | 8 | 16 = 4 | 8 | 16,
+> {
+  readonly byteLength: ByteLength;
 
   update(input: HashInput): this;
   digest(): T;
@@ -32,25 +39,19 @@ export interface Hasher<T extends number | bigint = number | bigint> {
   digestInto<B extends Uint8Array>(out: B, offset?: number): B;
 
   reset(): this;
-  clone(): Hasher<T>;
+  clone(): Hasher<T, ByteLength>;
 }
 
-export interface XXH32Algorithm extends HashFunction<number> {
-  readonly name: 'xxh32';
-  readonly byteLength: 4;
-  withSeed(seed: Seed32): HashFunction<number>;
+export interface XXH32Algorithm extends HashFunction<number, 'xxh32', 4> {
+  withSeed(seed: Seed32): HashFunction<number, 'xxh32', 4>;
 }
 
-export interface XXH64Algorithm extends HashFunction<bigint> {
-  readonly name: 'xxh64';
-  readonly byteLength: 8;
-  withSeed(seed: Seed64): HashFunction<bigint>;
+export interface XXH64Algorithm extends HashFunction<bigint, 'xxh64', 8> {
+  withSeed(seed: Seed64): HashFunction<bigint, 'xxh64', 8>;
 }
 
-export interface XXH3Algorithm extends HashFunction<bigint> {
-  readonly name: 'xxh3';
-  readonly byteLength: 8;
-  withSeed(seed: Seed64): HashFunction<bigint>;
+export interface XXH3Algorithm extends HashFunction<bigint, 'xxh3', 8> {
+  withSeed(seed: Seed64): HashFunction<bigint, 'xxh3', 8>;
   /**
    * Bind a custom secret (>= 136 bytes) and optional 64-bit seed.
    *
@@ -58,13 +59,11 @@ export interface XXH3Algorithm extends HashFunction<bigint> {
    * only `seed` for inputs <= 240 bytes and only `secret` for inputs > 240 bytes. Omit
    * `seed` if `secret` should affect short inputs.
    */
-  withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint>;
+  withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint, 'xxh3', 8>;
 }
 
-export interface XXH128Algorithm extends HashFunction<bigint> {
-  readonly name: 'xxh128';
-  readonly byteLength: 16;
-  withSeed(seed: Seed64): HashFunction<bigint>;
+export interface XXH128Algorithm extends HashFunction<bigint, 'xxh128', 16> {
+  withSeed(seed: Seed64): HashFunction<bigint, 'xxh128', 16>;
   /**
    * Bind a custom secret (>= 136 bytes) and optional 64-bit seed.
    *
@@ -72,7 +71,7 @@ export interface XXH128Algorithm extends HashFunction<bigint> {
    * only `seed` for inputs <= 240 bytes and only `secret` for inputs > 240 bytes. Omit
    * `seed` if `secret` should affect short inputs.
    */
-  withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint>;
+  withSecret(secret: BinaryInput, seed?: Seed64): HashFunction<bigint, 'xxh128', 16>;
 }
 
 export declare const xxh32: XXH32Algorithm;

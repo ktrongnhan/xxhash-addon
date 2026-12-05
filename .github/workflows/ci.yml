@@ -58,14 +58,8 @@ jobs:
           mkdir -p "prebuilds/$TARGET"
           cp build/Release/addon.node "prebuilds/$TARGET/addon.node"
           node scripts/generate-platform-packages.js --target "$TARGET"
-          npm pack
-          (cd "npm/$TARGET" && npm pack)
-          mkdir -p ~/package_install
-          cp xxhash-addon-*.tgz "npm/$TARGET"/*.tgz test/consumer/imports.mjs ~/package_install/
-          cd ~/package_install
-          npm init -y
-          npm install --ignore-scripts xxhash-addon-*.tgz xxhash-addon-"$TARGET"-*.tgz
-          node imports.mjs
+          rm -rf ~/package_install
+          node scripts/verify-packed-install.js --target "$TARGET" --consumer-dir ~/package_install
 
       - name: Compile and run TypeScript CommonJS and ESM consumers
         if: matrix.os == 'ubuntu-latest' && matrix.node_version == 24

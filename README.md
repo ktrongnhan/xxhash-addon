@@ -86,7 +86,7 @@ npm install xxhash-addon
 
 Requires **Node.js `>=18.0.0`**. TypeScript projects using `Buffer` types should install `@types/node` matching their Node.js major version.
 
-Prebuilt ABI-stable Node-API binaries are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required** (do not install with `--omit=optional`, as the main package omits source fallback to stay ~10 KB):
+Prebuilt ABI-stable Node-API binaries are installed automatically via scoped `optionalDependencies` (`@xxhash-addon/*`) with **no `install` script** and **no C compiler required**. Because the main package omits C source fallback to stay ~10 KB, do not install with `--omit=optional`, and note that platforms outside the 8 prebuilt targets below (e.g., 32-bit architectures, FreeBSD, `ppc64le`, `s390x`) are not supported by prebuilt npm installs (build from source with `npm run build` in a git checkout if needed):
 
 | Platform | Architecture | Package |
 |----------|-------------|---------|

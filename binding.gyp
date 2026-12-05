@@ -40,6 +40,7 @@
               "-Wstrict-prototypes",
               "-fsanitize=address",
               "-fsanitize=undefined",
+              "-fno-sanitize-recover=all",
             ],
             "ldflags": [
               "-fsanitize=address",
@@ -49,6 +50,7 @@
               "XXH3_STREAM_USE_STACK=1",
             ],
             "xcode_settings": {
+              "MACOSX_DEPLOYMENT_TARGET": "<!(echo ${MACOSX_DEPLOYMENT_TARGET:-11.0})",
               "GCC_OPTIMIZATION_LEVEL": "3",
               "OTHER_CFLAGS": [
                 "-g",
@@ -61,6 +63,7 @@
                 "-Wstrict-prototypes",
                 "-fsanitize=address",
                 "-fsanitize=undefined",
+                "-fno-sanitize-recover=all",
               ],
               "OTHER_LDFLAGS": [
                 "-fsanitize=address",
@@ -88,9 +91,13 @@
             "msvs_settings": {
               "VCCLCompilerTool": {
                 "Optimization": 2, # /O2, max speed
+              },
+              "VCLinkerTool": {
+                "AdditionalOptions": ["/Brepro"]
               }
             },
             "xcode_settings": {
+              "MACOSX_DEPLOYMENT_TARGET": "<!(echo ${MACOSX_DEPLOYMENT_TARGET:-11.0})",
               "GCC_OPTIMIZATION_LEVEL": "3", # stop gyp from defaulting to -Os
               "OTHER_CFLAGS": [
                 "-O3",

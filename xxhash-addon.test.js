@@ -486,32 +486,98 @@ async function runTests() {
     assert.equal(typeof algo.withSecret(Buffer.alloc(136)).hash('test'), 'bigint');
   }
 
-  // Raw native binding rejects cross-algorithm or bogus bound-config handles
+  // Raw native binding defensive validation (corrupted state buffers, invalid sliceLen, Float16Array)
   {
     const loadBinding = require(path.join(path.dirname(require.resolve(ENTRY)), 'lib', 'load-binding.cjs'));
     const raw = loadBinding();
-    const handles = {
-      xxh32: raw.xxh32.withSeed(1),
-      xxh64: raw.xxh64.withSeed(1n),
-      xxh3: raw.xxh3.withSeed(1n),
-      xxh128: raw.xxh128.withSeed(1n),
-    };
     const out16 = new Uint8Array(16);
-    const hasherObj = xxh3.createHasher();
-    for (const targetName of ['xxh32', 'xxh64', 'xxh3', 'xxh128']) {
-      const target = raw[targetName];
-      const badHandles = [null, undefined, {}, 42, hasherObj];
-      for (const otherName of ['xxh32', 'xxh64', 'xxh3', 'xxh128']) {
-        if (otherName !== targetName) badHandles.push(handles[otherName]);
+
+    // Undersized / detached / non-ArrayBuffer states rejected
+    const detachedState = new ArrayBuffer(raw.stateSize3);
+    structuredClone(detachedState, { transfer: [detachedState] });
+    for (const name of ['xxh32', 'xxh64', 'xxh3', 'xxh128']) {
+      const target = raw[name];
+      for (const badState of [null, undefined, {}, new ArrayBuffer(4), detachedState]) {
+        assert.throws(() => target.reset(badState), TypeError);
+        assert.throws(() => target.update(badState, 'abc'), TypeError);
+        assert.throws(() => target.digest(badState), TypeError);
+        assert.throws(() => target.digestHex(badState), TypeError);
+        assert.throws(() => target.digestInto(badState, out16), TypeError);
       }
-      for (const bad of badHandles) {
-        assert.throws(() => target.boundHash(bad, 'abc'), TypeError);
-        assert.throws(() => target.boundHashHex(bad, 'abc'), TypeError);
-        assert.throws(() => target.boundHashInto(bad, 'abc', out16), TypeError);
-        assert.throws(() => target.boundCreateHasher(bad), TypeError);
+      // Invalid slice length arguments rejected
+      const buf = Buffer.from('abcdef');
+      assert.throws(() => target.hash(buf, -1), RangeError);
+      assert.throws(() => target.hash(buf, 1.5), RangeError);
+      assert.throws(() => target.hash(buf, 7), RangeError);
+      assert.throws(() => target.hash(buf, '2'), TypeError);
+      // Direct raw long-string fallback (> INPUT_STACK_CAP) still hashes accurately
+      const longStr = 'z'.repeat(400);
+      assert.equal(target.hash(longStr), target.hash(Buffer.from(longStr)));
+    }
+
+    // Corrupted mutable counters inside ArrayBuffer state throw RangeError instead of OOB
+    const bad32 = new ArrayBuffer(raw.stateSize32);
+    new Uint8Array(bad32).fill(0xff);
+    assert.throws(() => raw.xxh32.update(bad32, 'a'), RangeError);
+    assert.throws(() => raw.xxh32.digest(bad32), RangeError);
+
+    const bad64 = new ArrayBuffer(raw.stateSize64);
+    new Uint8Array(bad64).fill(0xff);
+    assert.throws(() => raw.xxh64.update(bad64, 'a'), RangeError);
+    assert.throws(() => raw.xxh64.digest(bad64), RangeError);
+
+    const bad3 = new ArrayBuffer(raw.stateSize3);
+    new Uint8Array(bad3).fill(0xff);
+    assert.throws(() => raw.xxh3.update(bad3, 'a'), RangeError);
+    assert.throws(() => raw.xxh3.digest(bad3), RangeError);
+    assert.throws(() => raw.xxh128.update(bad3, 'a'), RangeError);
+    assert.throws(() => raw.xxh128.digest(bad3), RangeError);
+
+    // Invalid secret buffers passed to raw xxh3/xxh128 callbacks
+    for (const name of ['xxh3', 'xxh128']) {
+      assert.throws(() => raw[name].hashSecret('abc', new Uint8Array(135)), RangeError);
+      assert.throws(() => raw[name].hashSecret('abc', {}), TypeError);
+    }
+
+    // String boundary lengths around native/scratch (48) and scratch/Buffer.from (65536) + lone surrogates
+    for (const str of [
+      'a'.repeat(47),
+      'a'.repeat(48),
+      'a'.repeat(49),
+      'a'.repeat(47) + '\uD800',
+      'a'.repeat(48) + '\uD800',
+      'a'.repeat(65536),
+      'a'.repeat(65537),
+      'é'.repeat(48),
+      'é'.repeat(49),
+      '🚀'.repeat(48),
+    ]) {
+      const expectedBuf = Buffer.from(str, 'utf8');
+      for (const algo of ALL_ALGOS) {
+        assert.equal(algo.hash(str), algo.hash(expectedBuf));
+        assert.equal(algo.hashHex(str), algo.hashHex(expectedBuf));
+        assert.equal(algo.withSeed(7).hash(str), algo.withSeed(7).hash(expectedBuf));
+        assert.equal(algo.createHasher().update(str).digest(), algo.hash(expectedBuf));
       }
-      // Config handle also rejected as a Hasher receiver
-      assert.throws(() => target.Hasher.prototype.update.call(handles[targetName], 'abc'), TypeError);
+      assert.equal(xxh3.withSecret(secret).hash(str), xxh3.withSecret(secret).hash(expectedBuf));
+    }
+
+    // Float16Array input, secret, and output-rejection (Node 24+)
+    if (typeof Float16Array === 'function') {
+      const f16 = new Float16Array([1.5, -2.25, 3.5, 4.0]);
+      const f16Bytes = new Uint8Array(f16.buffer, f16.byteOffset, f16.byteLength);
+      for (const algo of ALL_ALGOS) {
+        assert.equal(algo.hash(f16), algo.hash(f16Bytes));
+        assert.throws(() => algo.hashInto('abc', f16), TypeError);
+        assert.throws(() => algo.createHasher().digestInto(f16), TypeError);
+      }
+      const f16Secret = new Float16Array(80); // 160 bytes >= 136
+      for (let i = 0; i < f16Secret.length; i++) f16Secret[i] = i;
+      const f16SecretBytes = new Uint8Array(f16Secret.buffer, f16Secret.byteOffset, f16Secret.byteLength);
+      assert.equal(
+        xxh3.withSecret(f16Secret).hashHex('hello world'),
+        xxh3.withSecret(f16SecretBytes).hashHex('hello world')
+      );
     }
   }
 

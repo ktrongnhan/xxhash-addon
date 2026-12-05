@@ -47,10 +47,10 @@ if (args[0] === 'pr' && args[1] === 'create') {
 }
 if (args[0] === 'pr' && args[1] === 'merge' && process.env.FAIL_MERGE) process.exit(1);
 `, { mode: 0o755 });
-  return { dir, repo, remote, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, RELEASE_VERSION: '2.1.1', DRY_RUN: 'false', GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'test/repo', GITHUB_RUN_ID: '1', RUNNER_TEMP: dir, TEST_GH_LOG: path.join(dir, 'calls'), TEST_PR: path.join(dir, 'pr') } };
+  return { dir, repo, remote, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, RELEASE_VERSION: '3.0.0', DRY_RUN: 'false', GITHUB_OUTPUT: path.join(dir, 'outputs'), GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'test/repo', GITHUB_RUN_ID: '1', RUNNER_TEMP: dir, TEST_GH_LOG: path.join(dir, 'calls'), TEST_PR: path.join(dir, 'pr') } };
 }
 function run(f, extra = {}) {
-  const result = spawnSync(process.execPath, [prepare, '2.1.1'], { cwd: f.repo, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [prepare, '3.0.0'], { cwd: f.repo, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   return spawnSync('bash', [start], { cwd: f.repo, env: { ...f.env, ...extra }, encoding: 'utf8' });
 }
@@ -60,7 +60,7 @@ function retry(f) {
   return { ...f, repo };
 }
 const calls = f => fs.readFileSync(f.env.TEST_GH_LOG, 'utf8').trim().split('\n').map(JSON.parse);
-const head = f => git(f.dir, '--git-dir', f.remote, 'rev-parse', 'refs/heads/release/v2.1.1');
+const head = f => git(f.dir, '--git-dir', f.remote, 'rev-parse', 'refs/heads/release/v3.0.0');
 
 for (const failure of ['FAIL_CREATE', 'FAIL_MERGE']) {
   test(`retries ${failure} from a fresh checkout without replacing the existing commit or PR`, t => {
@@ -84,7 +84,7 @@ for (const file of ['CHANGELOG.md', 'verified-source.c']) {
     fs.appendFileSync(path.join(f.repo, file), 'Other changes\n');
     git(f.repo, 'add', file);
     git(f.repo, 'commit', '-m', 'Other changes');
-    git(f.repo, 'push', 'origin', 'HEAD:refs/heads/release/v2.1.1');
+    git(f.repo, 'push', 'origin', 'HEAD:refs/heads/release/v3.0.0');
     const commit = head(f);
     const before = calls(f);
     const result = run(retry(f));

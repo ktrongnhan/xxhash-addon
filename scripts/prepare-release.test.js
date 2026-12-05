@@ -59,18 +59,29 @@ test('preserves CRLF changelog notes and resumes without changes', t => {
   const dir = fixture(t);
   const changelog = path.join(dir, 'CHANGELOG.md');
   fs.writeFileSync(changelog, fs.readFileSync(changelog, 'utf8').replace(/\n/g, '\r\n'));
-  assert.equal(run(dir, '2.1.1').status, 0);
+  assert.equal(run(dir, '3.0.0').status, 0);
   const after = read(dir);
-  assert.match(after[2], /^## Unreleased\r\n\r\n## v2\.1\.1\r\n/);
-  assert.equal(run(dir, '2.1.1').status, 0);
+  assert.match(after[2], /^## Unreleased\r\n\r\n## v3\.0\.0\r\n/);
+  assert.equal(run(dir, '3.0.0').status, 0);
   assert.deepEqual(read(dir), after);
 });
 
-for (const version of ['2.10.0', '3.0.0']) {
+for (const version of ['3.0.0', '3.10.0', '4.0.0']) {
   test(`accepts ${version} using numeric version ordering`, t => {
     const dir = fixture(t);
     assert.equal(run(dir, version).status, 0);
     assert.equal(JSON.parse(read(dir)[0]).version, version);
+  });
+}
+
+for (const version of ['2.1.1', '2.1.3', '2.10.0']) {
+  test(`rejects pre-v3 version ${version} to protect v2 consumers`, t => {
+    const dir = fixture(t);
+    const before = read(dir);
+    const result = run(dir, version);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, />= 3\.0\.0/);
+    assert.deepEqual(read(dir), before);
   });
 }
 

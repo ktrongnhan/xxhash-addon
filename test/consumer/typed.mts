@@ -14,6 +14,8 @@ const mapped: bigint[] = [Buffer.alloc(0), 'abc'].map(xxh3.hash);
 const etagCb: (payload: string | Buffer) => string = xxh3.hashHex;
 
 const seeded: HashFunction<bigint> = xxh3.withSeed(42n);
+const seededLiteralName: 'xxh3' = xxh3.withSeed(42n).name;
+const seededLiteralLen: 8 = xxh3.withSeed(42n).byteLength;
 const hasher: Hasher<bigint> = seeded.createHasher().update('a').reset();
 const cloned: Hasher<bigint> = hasher.clone();
 
@@ -28,6 +30,8 @@ if (
   bufOut.length !== 16 ||
   mapped[0] !== int3 ||
   etagCb('abc') !== xxh3.hashHex('abc') ||
+  seededLiteralName !== 'xxh3' ||
+  seededLiteralLen !== 8 ||
   cloned.digest() !== seeded.hash(Buffer.alloc(0))
 ) {
   throw new Error('Unexpected v3 TypeScript consumer check result');

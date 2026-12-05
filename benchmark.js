@@ -143,6 +143,13 @@ function oneshotSweep() {
       results.push({ name, size_bytes: size, ...r });
     }
 
+    // Retain Buffer-output one-shot series for cross-version comparison with v2
+    const xxh3BytesFn = xxh3.hashBytes;
+    const rBytes = measure('  XXH3 (Buffer)', (n) => {
+      for (let i = 0; i < n; i++) xxh3BytesFn(buf);
+    }, size);
+    results.push({ name: 'XXH3 (Buffer)', size_bytes: size, ...rBytes });
+
     if (HAS_CRYPTO_HASH) {
       for (const [name, algo] of CRYPTO_ALGOS) {
         const r = measure(`  ${name}`, (n) => {

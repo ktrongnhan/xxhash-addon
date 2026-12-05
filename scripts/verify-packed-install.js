@@ -99,11 +99,11 @@ function startMockRegistry(packages) {
   });
 }
 
-async function verifyPackedInstall({ rootDir, npmDir, target }) {
+async function verifyPackedInstall({ rootDir, npmDir, target, consumerDir: customConsumerDir }) {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xxhash-verify-packed-'));
   const tarballsDir = path.join(tmpRoot, 'tarballs');
   const cacheDir = path.join(tmpRoot, 'npm-cache');
-  const consumerDir = path.join(tmpRoot, 'consumer');
+  const consumerDir = customConsumerDir || path.join(tmpRoot, 'consumer');
   fs.mkdirSync(tarballsDir, { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.mkdirSync(consumerDir, { recursive: true });
@@ -192,11 +192,13 @@ if (require.main === module) {
   let target = null;
   let rootDir = path.resolve(__dirname, '..');
   let npmDir = null;
+  let consumerDir = null;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--target' && args[i + 1]) target = args[++i];
     else if (args[i] === '--root' && args[i + 1]) rootDir = path.resolve(args[++i]);
     else if (args[i] === '--npm-dir' && args[i + 1]) npmDir = path.resolve(args[++i]);
+    else if (args[i] === '--consumer-dir' && args[i + 1]) consumerDir = path.resolve(args[++i]);
   }
   if (!target) {
     console.error('Usage: node scripts/verify-packed-install.js --target <platform-target>');
@@ -204,7 +206,7 @@ if (require.main === module) {
   }
   if (!npmDir) npmDir = path.join(rootDir, 'npm');
 
-  verifyPackedInstall({ rootDir, npmDir, target }).catch((err) => {
+  verifyPackedInstall({ rootDir, npmDir, target, consumerDir }).catch((err) => {
     console.error(err);
     process.exitCode = 1;
   });

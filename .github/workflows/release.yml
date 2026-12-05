@@ -49,22 +49,56 @@ jobs:
 
       - name: Prepare and validate version
         id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF" != refs/heads/master ]; then
             echo '::error::Start releases from master.'
             exit 1
           fi
+          CURRENT_VERSION=$(node -p "require('./package.json').version")
           node scripts/prepare-release.js "$RELEASE_VERSION"
-          if git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
-            echo "::error::Tag v$RELEASE_VERSION already exists"
-            exit 1
+          RESUMING_PREPARED=false
+          if [ "$CURRENT_VERSION" = "$RELEASE_VERSION" ]; then
+            RESUMING_PREPARED=true
           fi
-          node <<'NODE'
+
+          # Allow resuming a fresh dispatch when master is already prepared at RELEASE_VERSION,
+          # provided any existing tag points to HEAD and the GitHub Release is not yet complete.
+          if git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
+            if [ "$RESUMING_PREPARED" != "true" ]; then
+              echo "::error::Tag v$RELEASE_VERSION already exists"
+              exit 1
+            fi
+            TAG_SHA=$(git rev-list -n 1 "refs/tags/v$RELEASE_VERSION")
+            HEAD_SHA=$(git rev-parse HEAD)
+            if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Tag v$RELEASE_VERSION points to $TAG_SHA, expected $HEAD_SHA"
+              exit 1
+            fi
+            if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+              echo "::error::Release v$RELEASE_VERSION is already tagged and published on GitHub."
+              exit 1
+            fi
+            echo "Resuming incomplete release: tag v$RELEASE_VERSION matches HEAD, GitHub Release missing."
+          fi
+
+          RELEASE_ALREADY_ON_GH=false
+          if gh release view "v$RELEASE_VERSION" >/dev/null 2>&1; then
+            RELEASE_ALREADY_ON_GH=true
+          fi
+          RESUMING_PREPARED="$RESUMING_PREPARED" RELEASE_ALREADY_ON_GH="$RELEASE_ALREADY_ON_GH" node <<'NODE'
           const { name } = require('./package.json');
           (async () => {
             const url = `https://registry.npmjs.org/${encodeURIComponent(name)}/${process.env.RELEASE_VERSION}`;
             const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
-            if (response.status === 200) throw new Error('This version is already published on npm.');
+            if (response.status === 200) {
+              if (process.env.RESUMING_PREPARED === 'true' && process.env.RELEASE_ALREADY_ON_GH !== 'true') {
+                console.log(`Resuming incomplete release: ${name}@${process.env.RELEASE_VERSION} is on npm, GitHub Release not yet created.`);
+                return;
+              }
+              throw new Error('This version is already published on npm.');
+            }
             if (response.status !== 404) throw new Error(`npm registry check failed: HTTP ${response.status}`);
           })().catch(error => { console.error(error); process.exitCode = 1; });
           NODE

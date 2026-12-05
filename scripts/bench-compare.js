@@ -138,13 +138,29 @@ function main() {
     );
   }
 
-  console.log('\n=== String Input Fast Path (xxh3.hash(str) vs xxh3.hash(Buffer.from(str)), ns/op) ===');
-  for (const len of [16, 64, 256, 1024, 4096]) {
-    const str = 'k'.repeat(len);
+  console.log('\n=== String Input Fast Path (flat strings, xxh3.hash(str) vs xxh3.hash(Buffer.from(str)), ns/op) ===');
+  for (const len of [16, 48, 64, 96, 256, 1024, 4096, 65536]) {
+    const str = Buffer.from('k'.repeat(len), 'utf8').toString('utf8');
     const tDirect = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hInt(str); return x; });
     const tViaBuf = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hInt(Buffer.from(str)); return x; });
-    console.log(`str(${String(len).padStart(4)}B): direct=${tDirect.toFixed(1)}ns | Buffer.from=${tViaBuf.toFixed(1)}ns (${(tViaBuf / tDirect).toFixed(2)}x speedup)`);
+    console.log(`str(${String(len).padStart(5)}B): direct=${tDirect.toFixed(1)}ns | Buffer.from=${tViaBuf.toFixed(1)}ns (${(tViaBuf / tDirect).toFixed(2)}x speedup)`);
   }
+
+  console.log('\n=== Seeded & Streaming Hot-Path Ratios @ 32B (ns/op) ===');
+  const b32 = Buffer.alloc(32, 0xab);
+  const h3 = xxh3.createHasher();
+  const tDefault = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hInt(b32); return x; });
+  const tSeedReused = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = hSeed(b32); return x; });
+  const tSeedFresh = measureNs((n) => { let x = ''; for (let i = 0; i < n; i++) x = xxh3.withSeed(BigInt(i)).hashHex(b32); return x; });
+  const tUpdate = measureNs((n) => { for (let i = 0; i < n; i++) h3.update(b32); });
+  const tDigest = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = h3.digest(); return x; });
+  const tFullStream = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = xxh3.createHasher().update(b32).digest(); return x; });
+  console.log(`xxh3.hash(32B)                     : ${tDefault.toFixed(1)} ns`);
+  console.log(`xxh3.withSeed(42n).hash(32B)       : ${tSeedReused.toFixed(1)} ns (${(tSeedReused / tDefault).toFixed(2)}x of default)`);
+  console.log(`xxh3.withSeed(i).hashHex(32B)      : ${tSeedFresh.toFixed(1)} ns`);
+  console.log(`hasher.update(32B)                 : ${tUpdate.toFixed(1)} ns (${(tUpdate / tDefault).toFixed(2)}x of default)`);
+  console.log(`hasher.digest()                    : ${tDigest.toFixed(1)} ns (${(tDigest / tDefault).toFixed(2)}x of default)`);
+  console.log(`createHasher().update(32B).digest(): ${tFullStream.toFixed(1)} ns`);
 }
 
 main();

@@ -15,7 +15,11 @@ if (!stableVersion.test(pkg.version) || lock.version !== pkg.version || lock.pac
   throw new Error('Package and lockfile versions must agree before preparing a release.');
 }
 const current = pkg.version.split('.').map(Number);
-const difference = version.split('.').map((n, i) => Number(n) - current[i]).find(n => n !== 0) || 0;
+const targetParts = version.split('.').map(Number);
+if (targetParts[0] < 3) {
+  throw new Error('This breaking v3 API requires a release version >= 3.0.0.');
+}
+const difference = targetParts.map((n, i) => n - current[i]).find(n => n !== 0) || 0;
 if (difference < 0) throw new Error('The release version must not be older than package.json.');
 
 function syncOptionalDeps(obj, targetVersion) {

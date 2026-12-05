@@ -148,7 +148,7 @@ Accepted inputs for `hash*()` and `Hasher.prototype.update()`:
     - For `xxh64`, `xxh3`, `xxh128`: `BigInt('0x' + hex) === int`
 - **Caller-buffer write (`hashInto(input, out, offset = 0)`, `digestInto(out, offset = 0)`):**
   - Writes `byteLength` canonical big-endian bytes into `out` starting at byte index `offset` with **zero output allocation**, and returns `out`.
-  - For binary inputs (`Buffer`, `Uint8Array`, `ArrayBufferView`, `ArrayBuffer`, `SharedArrayBuffer`) and short strings (`<= 96` UTF-16 code units), `hashInto()` performs zero heap allocations total. Longer strings (`> 96` UTF-16 code units) allocate a temporary UTF-8 `Buffer` internally for `simdutf` conversion before hashing.
+  - For binary inputs (`Buffer`, `Uint8Array`, `ArrayBufferView`, `ArrayBuffer`, `SharedArrayBuffer`) and strings up to `65,536` UTF-16 code units, `hashInto()` performs zero heap allocations total (using the C stack buffer for `<= 48` units and a reused scratch buffer up to `65,536` units). Very large strings (`> 65,536` UTF-16 code units) allocate a temporary UTF-8 `Buffer` internally.
   - Validation:
     - `out` must be a `Uint8Array` (which includes `Buffer`); otherwise throws `TypeError`.
     - Detached backing buffer throws `TypeError`.
@@ -237,6 +237,8 @@ app.register(fastifyEtag, { hashFn: xxh3.hashHex });
 ## 6. Migration Guide (v2 → v3)
 
 > **Seed `Buffer` conversion:** In v2.x, 4- and 8-byte seed `Buffer`s were decoded in **big-endian** order (`XXH32_hashFromCanonical` / `XXH64_hashFromCanonical`). Convert existing seed buffers with `seedBuf.readUInt32BE(0)` (4-byte) or `seedBuf.readBigUInt64BE(0)` (8-byte).
+>
+> **Transferring digest buffers to `worker_threads`:** For speed, `hashBytes()` and `digestBytes()` allocate from Node's shared `Buffer` pool (`Buffer.allocUnsafe`), so transferring `buf.buffer` via `postMessage(..., [buf.buffer])` throws `DataCloneError`. If you need an independently transferable backing `ArrayBuffer`, write into a dedicated `Uint8Array` instead: `xxh3.hashInto(input, new Uint8Array(8))` or `hasher.digestInto(new Uint8Array(8))`.
 
 | v2 (`xxhash-addon@2.1.2`) | v3 (`xxhash-addon@3.x`) |
 |---|---|
