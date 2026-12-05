@@ -152,11 +152,17 @@
                             "WholeProgramOptimization": "false",
                             "AdditionalOptions": [
                               "/clang:-O3"
+                            ],
+                            "AdditionalOptions!": [
+                              "-fprofile-use=$(SolutionDir)node.profdata"
                             ]
                           },
                           "VCLinkerTool": {
                             "AdditionalOptions": [
                               "/Brepro"
+                            ],
+                            "AdditionalOptions!": [
+                              "-fprofile-use=$(SolutionDir)node.profdata"
                             ]
                           }
                         }
@@ -314,11 +320,17 @@
                             "RuntimeTypeInfo": "false",
                             "AdditionalOptions": [
                               "/clang:-O3"
+                            ],
+                            "AdditionalOptions!": [
+                              "-fprofile-use=$(SolutionDir)node.profdata"
                             ]
                           },
                           "VCLinkerTool": {
                             "AdditionalOptions": [
                               "/Brepro"
+                            ],
+                            "AdditionalOptions!": [
+                              "-fprofile-use=$(SolutionDir)node.profdata"
                             ]
                           }
                         }

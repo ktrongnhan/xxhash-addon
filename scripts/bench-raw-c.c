@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #define XXH_INLINE_ALL
 #define XXH_STATIC_LINKING_ONLY
 #include <stdint.h>

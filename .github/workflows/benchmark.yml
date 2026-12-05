@@ -156,7 +156,12 @@ jobs:
 
       - name: Upgrade node-gyp for Visual Studio 2026 support (Windows Node < 24)
         if: startsWith(matrix.runner, 'windows') && matrix.node_version < 24
-        run: npm install -g node-gyp@latest
+        shell: pwsh
+        run: |
+          $gypDir = Join-Path $env:RUNNER_TEMP "gyp-tool"
+          npm install --no-save --no-audit --no-fund --prefix $gypDir node-gyp@latest
+          $gypJs = Join-Path $gypDir "node_modules\node-gyp\bin\node-gyp.js"
+          echo "XXHASH_NODE_GYP=$gypJs" >> $env:GITHUB_ENV
 
       - name: Detect compiler version (Unix)
         if: matrix.cc != 'clang-cl'

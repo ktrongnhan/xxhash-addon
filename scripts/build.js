@@ -62,16 +62,24 @@ async function main() {
   if (opts.debug) gypArgs.push('--debug');
   if (opts.verbose) gypArgs.push('--verbose');
   if (opts.ensure) gypArgs.push('--ensure');
+  if (process.platform === 'win32') gypArgs.push('--enable_pgo_use=false');
   gypArgs.push('--jobs', 'max');
   gypArgs.push(...opts.gypExtra);
 
+  const customGyp = (process.env.XXHASH_NODE_GYP || '').trim();
   const gypBin = process.platform === 'win32' ? 'node-gyp.cmd' : 'node-gyp';
-  const result = spawnSync(gypBin, gypArgs, {
-    cwd: REPO_ROOT,
-    env,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  const result = customGyp
+    ? spawnSync(process.execPath, [customGyp, ...gypArgs], {
+        cwd: REPO_ROOT,
+        env,
+        stdio: 'inherit',
+      })
+    : spawnSync(gypBin, gypArgs, {
+        cwd: REPO_ROOT,
+        env,
+        stdio: 'inherit',
+        shell: process.platform === 'win32',
+      });
 
   if (result.error) {
     console.error(`[build] Failed to run ${gypBin}: ${result.error.message}`);

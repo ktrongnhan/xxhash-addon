@@ -184,10 +184,18 @@ jobs:
         with:
           node-version: 20
 
+      - name: Install modern node-gyp for Visual Studio 2026 support (Windows Node < 24)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $gypDir = Join-Path $env:RUNNER_TEMP "gyp-tool"
+          npm install --no-save --no-audit --no-fund --prefix $gypDir node-gyp@latest
+          $gypJs = Join-Path $gypDir "node_modules\node-gyp\bin\node-gyp.js"
+          echo "XXHASH_NODE_GYP=$gypJs" >> $env:GITHUB_ENV
+
       - name: Build & test V8 Fast API (Node 20)
         shell: bash
         run: |
-          if [ "${{ matrix.platform }}" = "win32" ]; then npm install -g node-gyp@latest; fi
           npm run build:v8
           npm run test:v8
           ABI=$(node -p "process.versions.modules")
@@ -202,7 +210,6 @@ jobs:
       - name: Build & test V8 Fast API (Node 22)
         shell: bash
         run: |
-          if [ "${{ matrix.platform }}" = "win32" ]; then npm install -g node-gyp@latest; fi
           npm run build:v8
           npm run test:v8
           ABI=$(node -p "process.versions.modules")
