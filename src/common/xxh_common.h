@@ -714,4 +714,128 @@ XXH_FORCE_INLINE size_t addon_latin1_to_utf8(
   return out;
 }
 
+/* Exact UTF-16 -> UTF-8 with WHATWG / V8 kReplaceInvalidUtf8 surrogate handling.
+ * Caller must guarantee dst has capacity >= len * 3 bytes. */
+XXH_FORCE_INLINE size_t addon_utf16_scalar_step(
+    const uint16_t *src, size_t len, size_t *io_i, uint8_t *dst, size_t out) {
+  size_t i = *io_i;
+  uint16_t u = src[i];
+  if (u < 0x0080u) {
+    dst[out++] = (uint8_t)u;
+    *io_i = i + 1u;
+  } else if (u < 0x0800u) {
+    dst[out++] = (uint8_t)(0xC0u | (u >> 6));
+    dst[out++] = (uint8_t)(0x80u | (u & 0x3Fu));
+    *io_i = i + 1u;
+  } else if ((u & 0xF800u) == 0xD800u) {
+    if (u <= 0xDBFFu && i + 1u < len) {
+      uint16_t lo = src[i + 1u];
+      if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+        uint32_t cp = 0x10000u + (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(lo - 0xDC00u));
+        dst[out++] = (uint8_t)(0xF0u | (cp >> 18));
+        dst[out++] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
+        dst[out++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+        dst[out++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        *io_i = i + 2u;
+        return out;
+      }
+    }
+    /* Lone or reversed surrogate -> U+FFFD (EF BF BD) */
+    dst[out++] = 0xEFu;
+    dst[out++] = 0xBFu;
+    dst[out++] = 0xBDu;
+    *io_i = i + 1u;
+  } else {
+    dst[out++] = (uint8_t)(0xE0u | (u >> 12));
+    dst[out++] = (uint8_t)(0x80u | ((u >> 6) & 0x3Fu));
+    dst[out++] = (uint8_t)(0x80u | (u & 0x3Fu));
+    *io_i = i + 1u;
+  }
+  return out;
+}
+
+XXH_FORCE_INLINE size_t addon_utf16_to_utf8(
+    const uint16_t *src, size_t len, uint8_t *dst) {
+  size_t i = 0;
+  size_t out = 0;
+#if defined(ADDON_HAS_NEON)
+  while (i + 8u <= len) {
+    uint16x8_t v = vld1q_u16(src + i);
+    uint16_t max_u = vmaxvq_u16(v);
+    if (max_u < 0x0080u) {
+      vst1_u8(dst + out, vmovn_u16(v));
+      out += 8u;
+      i += 8u;
+    } else {
+      uint16_t min_u = vminvq_u16(v);
+      if (min_u >= 0x0800u &&
+          vmaxvq_u16(vceqq_u16(vandq_u16(v, vdupq_n_u16(0xF800u)), vdupq_n_u16(0xD800u))) == 0u) {
+        uint8x8x3_t tri;
+        tri.val[0] = vorr_u8(vmovn_u16(vshrq_n_u16(v, 12)), vdup_n_u8(0xE0u));
+        tri.val[1] = vorr_u8(vand_u8(vmovn_u16(vshrq_n_u16(v, 6)), vdup_n_u8(0x3Fu)), vdup_n_u8(0x80u));
+        tri.val[2] = vorr_u8(vand_u8(vmovn_u16(v), vdup_n_u8(0x3Fu)), vdup_n_u8(0x80u));
+        vst3_u8(dst + out, tri);
+        out += 24u;
+        i += 8u;
+      } else if (min_u >= 0x0080u && max_u < 0x0800u) {
+        uint8x8x2_t pair;
+        pair.val[0] = vorr_u8(vmovn_u16(vshrq_n_u16(v, 6)), vdup_n_u8(0xC0u));
+        pair.val[1] = vorr_u8(vand_u8(vmovn_u16(v), vdup_n_u8(0x3Fu)), vdup_n_u8(0x80u));
+        vst2_u8(dst + out, pair);
+        out += 16u;
+        i += 8u;
+      } else {
+        size_t end = i + 8u;
+        while (i < end) {
+          out = addon_utf16_scalar_step(src, len, &i, dst, out);
+        }
+      }
+    }
+  }
+#elif defined(ADDON_HAS_SSE2)
+  while (i + 8u <= len) {
+    __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(src + i));
+    __m128i hi_ascii = _mm_and_si128(v, _mm_set1_epi16((short)0xFF80));
+    int ascii_mask = _mm_movemask_epi8(_mm_cmpeq_epi16(hi_ascii, _mm_setzero_si128()));
+    if (ascii_mask == 0xFFFF) {
+      __m128i packed = _mm_packus_epi16(v, v);
+      _mm_storel_epi64((__m128i *)(void *)(dst + out), packed);
+      out += 8u;
+      i += 8u;
+    } else {
+      __m128i top5 = _mm_and_si128(v, _mm_set1_epi16((short)0xF800));
+      int lt800_mask = _mm_movemask_epi8(_mm_cmpeq_epi16(top5, _mm_setzero_si128()));
+      if (lt800_mask == 0 &&
+          _mm_movemask_epi8(_mm_cmpeq_epi16(top5, _mm_set1_epi16((short)0xD800))) == 0) {
+        size_t k;
+        for (k = 0; k < 8u; k++) {
+          uint16_t u = src[i + k];
+          dst[out + k * 3u + 0u] = (uint8_t)(0xE0u | (u >> 12));
+          dst[out + k * 3u + 1u] = (uint8_t)(0x80u | ((u >> 6) & 0x3Fu));
+          dst[out + k * 3u + 2u] = (uint8_t)(0x80u | (u & 0x3Fu));
+        }
+        out += 24u;
+        i += 8u;
+      } else if (lt800_mask == 0xFFFF && ascii_mask == 0) {
+        __m128i b0 = _mm_or_si128(_mm_srli_epi16(v, 6), _mm_set1_epi16(0x00C0));
+        __m128i b1 = _mm_or_si128(_mm_and_si128(v, _mm_set1_epi16(0x003F)), _mm_set1_epi16(0x0080));
+        __m128i out16 = _mm_or_si128(b0, _mm_slli_epi16(b1, 8));
+        _mm_storeu_si128((__m128i *)(void *)(dst + out), out16);
+        out += 16u;
+        i += 8u;
+      } else {
+        size_t end = i + 8u;
+        while (i < end) {
+          out = addon_utf16_scalar_step(src, len, &i, dst, out);
+        }
+      }
+    }
+  }
+#endif
+  while (i < len) {
+    out = addon_utf16_scalar_step(src, len, &i, dst, out);
+  }
+  return out;
+}
+
 #endif /* XXHASH_ADDON_COMMON_H */

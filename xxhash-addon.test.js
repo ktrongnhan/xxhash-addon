@@ -272,6 +272,28 @@ async function runTests() {
       'é'.repeat(2500),       // non-ASCII Latin1 > 4096B UTF-8 (exercises growable scratch)
       'é'.repeat(100000),     // non-ASCII Latin1 > 192KB UTF-8 (exercises heap fallback)
       '日'.repeat(96),
+      '日'.repeat(7),
+      '日'.repeat(8),
+      '日'.repeat(9),
+      '日'.repeat(340),       // exact UTF-16 stack threshold
+      '日'.repeat(341),       // crosses into UTF-16 scratch path
+      'Ж'.repeat(8),          // pure 2-byte UTF-16 (0x0080..0x07FF) SIMD lane
+      'Ж'.repeat(64),
+      'Ж'.repeat(500),
+      '\u0800\uD7FF\uE000\uFFFF'.repeat(4), // exact BMP non-surrogate boundary endpoints
+      '日' + 'a'.repeat(32),  // ASCII chunks inside 2-byte UTF-16 string
+      '日'.repeat(7) + '🚀' + '日'.repeat(7), // valid surrogate pair straddling 8-unit SIMD boundary (7..8)
+      'a'.repeat(7) + '🚀' + 'a'.repeat(15) + '😀', // surrogate pairs straddling 8-unit boundaries
+      '\uD800\uDC00\uDBFF\uDFFF'.repeat(4), // min & max valid surrogate pairs
+      '\uD800',               // lone high surrogate
+      '\uDBFF',               // max lone high surrogate
+      '\uDC00',               // lone low surrogate
+      '\uDFFF',               // max lone low surrogate
+      '\uDC00\uD800',         // reversed surrogate pair
+      '日'.repeat(7) + '\uD800', // trailing lone high at index 7
+      '日'.repeat(8) + '\uD800', // trailing lone high at index 8
+      '日'.repeat(7) + '\uDC00' + '日'.repeat(8), // lone low at index 7
+      '日'.repeat(6) + '\uD800\uD83D\uDE80' + '日'.repeat(6), // lone high followed by valid pair
       '🚀'.repeat(48),
       '🚀'.repeat(49),
       'a'.repeat(1020),
@@ -284,6 +306,7 @@ async function runTests() {
       'a'.repeat(65537),
       '日'.repeat(21845),
       '日'.repeat(21846),
+      '日'.repeat(40000),     // > 192KB scratch (exercises UTF-16 heap fallback)
       'a'.repeat(200000),     // > 192KB flat ASCII
       'long-string-'.repeat(2000),
     ];

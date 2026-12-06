@@ -279,6 +279,15 @@ XXH_FORCE_INLINE void V8StringWriteOneByte(
 #endif
 }
 
+XXH_FORCE_INLINE void V8StringWriteTwoByte(
+    v8::Isolate* isolate, const v8::String* str, uint16_t* dst, int len) {
+#if V8_MAJOR_VERSION >= 13
+  str->WriteV2(isolate, 0u, static_cast<uint32_t>(len), dst);
+#else
+  str->Write(isolate, dst, 0, len, v8::String::NO_NULL_TERMINATION);
+#endif
+}
+
 template <typename Fn>
 static ADDON_NOINLINE auto WithSlowV8StringUtf8(
     v8::Isolate* isolate,
@@ -363,12 +372,29 @@ static ADDON_NOINLINE auto WithSlowV8StringUtf8(
     }
   }
 
-  /* Two-byte UTF-16 strings (or OOM fallback above) */
-  const size_t max_bytes = static_cast<size_t>(utf16_len) * 3u;
-  if (max_bytes <= 1024u) {
-    char stack_buf[1024];
-    size_t n = V8StringWriteUtf8(isolate, *str, stack_buf, sizeof(stack_buf));
-    return fn(reinterpret_cast<const uint8_t*>(stack_buf), n);
+  /* Two-byte UTF-16 strings (or OOM fallback above):
+   * Copy UTF-16 code units via WriteV2 (memcpy speed) and transcode with
+   * SIMD addon_utf16_to_utf8, avoiding V8's slow scalar WriteUtf8V2 loop. */
+  const size_t u16_len = static_cast<size_t>(utf16_len);
+  if (u16_len <= 340u) {
+    uint16_t u16_buf[340];
+    uint8_t u8_buf[1024];
+    V8StringWriteTwoByte(isolate, *str, u16_buf, utf16_len);
+    size_t n = addon_utf16_to_utf8(u16_buf, u16_len, u8_buf);
+    return fn(u8_buf, n);
+  }
+
+  const size_t u16_bytes_aligned = (u16_len * 2u + 15u) & ~static_cast<size_t>(15u);
+  const size_t scratch_needed = u16_bytes_aligned + u16_len * 3u;
+  if (scratch_needed <= kUtf8ScratchMax) {
+    uint8_t* scratch = env->EnsureUtf8Scratch(scratch_needed);
+    if (ADDON_LIKELY(scratch != nullptr)) {
+      auto* u16_buf = reinterpret_cast<uint16_t*>(scratch);
+      uint8_t* u8_buf = scratch + u16_bytes_aligned;
+      V8StringWriteTwoByte(isolate, *str, u16_buf, utf16_len);
+      size_t n = addon_utf16_to_utf8(u16_buf, u16_len, u8_buf);
+      return fn(u8_buf, n);
+    }
   }
 
   const size_t exact_len = V8StringUtf8Length(isolate, *str);
