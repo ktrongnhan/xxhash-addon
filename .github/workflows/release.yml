@@ -189,7 +189,7 @@ jobs:
         shell: pwsh
         run: |
           $gypDir = Join-Path $env:RUNNER_TEMP "gyp-tool"
-          npm install --no-save --no-audit --no-fund --prefix $gypDir node-gyp@latest
+          npm install --no-save --no-audit --no-fund --prefix $gypDir node-gyp@12
           $gypJs = Join-Path $gypDir "node_modules\node-gyp\bin\node-gyp.js"
           echo "XXHASH_NODE_GYP=$gypJs" >> $env:GITHUB_ENV
 
