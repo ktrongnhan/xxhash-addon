@@ -40,8 +40,8 @@ const sanity = Buffer.alloc(2243);
 }
 assert.equal(xxh32.hashHex(sanity.subarray(0, 222)), '5bd11dbd');
 assert.equal(xxh64.hashHex(sanity.subarray(0, 222)), 'b641ae8cb691c174');
-assert.equal(xxh3.hashHex(sanity.subarray(0, 222)), '581421a453f599f6');
-assert.equal(xxh128.hashHex(sanity.subarray(0, 222)), 'a8be41e2752a2b617240903399a9f3e7');
+assert.equal(xxh3.hashHex(sanity.subarray(0, 2240)), '6e73a90539cf2948');
+assert.equal(xxh128.hashHex(sanity.subarray(0, 2240)), 'ccb134fbfa7ce49d6e73a90539cf2948');
 
 // Binary input types: Uint8Array, Int32Array, DataView, ArrayBuffer, SharedArrayBuffer
 const ab = sanity.buffer.slice(sanity.byteOffset, sanity.byteOffset + 512);
