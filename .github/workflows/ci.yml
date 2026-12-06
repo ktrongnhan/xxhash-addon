@@ -144,6 +144,16 @@ jobs:
             throw "Expected <PlatformToolset>ClangCL</PlatformToolset> in generated vcxproj files"
           }
           Write-Host "Verified ClangCL PlatformToolset in both addon-v8.vcxproj and addon-napi.vcxproj"
+      - name: Audit native binary dependencies
+        shell: bash
+        run: |
+          if [ "$(uname -s)" = "Linux" ]; then
+            # Ubuntu 24.04 host runners compile against glibc 2.39; strict glibc <= 2.28
+            # floor is enforced in verify-manylinux. Still verify GLIBCXX/CXXABI & pure-C N-API.
+            node scripts/audit-binary.js --skip-glibc-floor build/Release/addon-napi.node build/Release/addon-v8.node
+          else
+            node scripts/audit-binary.js build/Release/addon-napi.node build/Release/addon-v8.node
+          fi
       - name: Run test suite (V8 Fast API + XXHASH_FORCE_NAPI=1)
         run: npm test
       - name: Run release & build script unit tests
@@ -218,6 +228,7 @@ jobs:
             apk add --no-cache python3 make g++
             npm run build
             npm test
+            node scripts/audit-binary.js --musl build/Release/addon-napi.node build/Release/addon-v8.node
             ABI=$(node -p "process.versions.modules")
             mkdir -p "prebuilds/${{ matrix.target }}"
             cp build/Release/addon-napi.node "prebuilds/${{ matrix.target }}/addon-napi.node"
@@ -272,3 +283,98 @@ jobs:
           ASAN_LIB=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib)
           DYLD_INSERT_LIBRARIES="$ASAN_LIB" node --expose-gc xxhash-addon.test.js
           XXHASH_FORCE_NAPI=1 DYLD_INSERT_LIBRARIES="$ASAN_LIB" node --expose-gc xxhash-addon.test.js
+
+  verify-manylinux:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64
+            node_arch: x64
+            target: linux-x64-gnu
+            node_version: 24
+          - runner: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64
+            node_arch: x64
+            target: linux-x64-gnu
+            node_version: 26
+          - runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            node_arch: arm64
+            target: linux-arm64-gnu
+            node_version: 24
+          - runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            node_arch: arm64
+            target: linux-arm64-gnu
+            node_version: 26
+    name: manylinux_2_28 ${{ matrix.target }} (Node ${{ matrix.node_version }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build, test, and audit glibc <= 2.28 / GLIBCXX <= 3.4.25 in manylinux_2_28
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -c '
+            set -euo pipefail
+            NODE_MAJOR="${{ matrix.node_version }}"
+            NODE_ARCH="${{ matrix.node_arch }}"
+            TARBALL=$(curl -fsSL "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/SHASUMS256.txt" | grep -oE "node-v[0-9.]+-linux-${NODE_ARCH}\.tar\.xz")
+            mkdir -p /tmp/node
+            curl -fsSL "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/${TARBALL}" | tar -xJf - -C /tmp/node --strip-components=1
+            export PATH="/tmp/node/bin:$PATH"
+            PYTHON=$(ls -1 /opt/python/cp31*/bin/python3 2>/dev/null | sort -V | tail -n 1 || command -v python3)
+            export PYTHON
+            export npm_config_python="$PYTHON"
+            node -v && gcc --version | head -n 1
+            npm run build
+            npm test
+            node scripts/audit-binary.js --max-glibc 2.28 --max-glibcxx 3.4.25 build/Release/addon-napi.node build/Release/addon-v8.node
+          '
+
+  verify-runtimes:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: linux-x64-gnu
+          - runner: macos-latest
+            target: darwin-arm64
+          - runner: windows-latest
+            target: win32-x64-msvc
+    name: Bun & Deno on ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+      - name: Build native binaries and generate platform package
+        shell: bash
+        run: |
+          npm run build
+          ABI=$(node -p "process.versions.modules")
+          mkdir -p "prebuilds/${{ matrix.target }}"
+          cp build/Release/addon-napi.node "prebuilds/${{ matrix.target }}/addon-napi.node"
+          cp build/Release/addon-v8.node "prebuilds/${{ matrix.target }}/addon-v8-${ABI}.node"
+          node scripts/generate-platform-packages.js --target "${{ matrix.target }}"
+      - name: Verify Bun install, import & smoke suite
+        shell: bash
+        run: |
+          bun --version
+          node scripts/verify-runtimes.js --runtime bun --target "${{ matrix.target }}"
+      - name: Verify Deno install, import & smoke suite
+        shell: bash
+        run: |
+          deno --version
+          node scripts/verify-runtimes.js --runtime deno --target "${{ matrix.target }}"

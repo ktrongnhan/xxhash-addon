@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const vm = require('node:vm');
 const { Worker } = require('node:worker_threads');
 
 const ENTRY = process.env.XXHASH_ADDON_ENTRY || './index.cjs';
@@ -689,6 +690,39 @@ async function runTests() {
         'index.d.mts must stay strictly synchronized with index.d.ts'
       );
     }
+  }
+
+  // Cross-realm (node:vm) binary inputs: Uint8Array, Int32Array, DataView, ArrayBuffer, SharedArrayBuffer
+  if (typeof vm.runInNewContext === 'function') {
+    const foreign = vm.runInNewContext(`(() => {
+      const u8 = new Uint8Array(256);
+      for (let i = 0; i < u8.length; i++) u8[i] = (i * 19 + 7) & 0xff;
+      const i32 = new Int32Array(u8.buffer, 16, 16);
+      const dv = new DataView(u8.buffer, 8, 64);
+      const ab = u8.buffer.slice(0, 128);
+      const sab = new SharedArrayBuffer(192);
+      new Uint8Array(sab).set(u8.subarray(0, 192));
+      const out = new Uint8Array(32);
+      return { u8, i32, dv, ab, sab, out };
+    })()`);
+    const localU8 = Buffer.from(foreign.u8);
+    for (const algo of ALL_ALGOS) {
+      assert.equal(algo.hash(foreign.u8), algo.hash(localU8));
+      assert.equal(algo.hash(foreign.i32), algo.hash(localU8.subarray(16, 80)));
+      assert.equal(algo.hash(foreign.dv), algo.hash(localU8.subarray(8, 72)));
+      assert.equal(algo.hash(foreign.ab), algo.hash(localU8.subarray(0, 128)));
+      assert.equal(algo.hash(foreign.sab), algo.hash(localU8.subarray(0, 192)));
+      assert.equal(algo.createHasher().update(foreign.sab).digest(), algo.hash(localU8.subarray(0, 192)));
+      algo.hashInto(foreign.sab, foreign.out, 4);
+      assert.deepEqual(
+        Buffer.from(foreign.out.subarray(4, 4 + algo.byteLength)),
+        algo.hashBytes(localU8.subarray(0, 192))
+      );
+    }
+    assert.equal(
+      xxh3.withSecret(foreign.sab).hashHex(foreign.ab),
+      xxh3.withSecret(localU8.subarray(0, 192)).hashHex(localU8.subarray(0, 128))
+    );
   }
 
   // ── 9. worker_threads safety (8 concurrent workers hashing >240B x86-dispatch payloads) ──

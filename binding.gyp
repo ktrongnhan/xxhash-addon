@@ -28,6 +28,14 @@
         }
       ],
       [
+        "OS=='linux'",
+        {
+          "ldflags": [
+            "-Wl,--as-needed"
+          ]
+        }
+      ],
+      [
         "OS=='win' and use_clang_cl=='yes'",
         {
           "msbuild_toolset": "ClangCL",

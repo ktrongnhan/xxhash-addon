@@ -24,7 +24,7 @@
     "test": "node xxhash-addon.test.js && node -e \"const cp = require('node:child_process'); const r = cp.spawnSync(process.execPath, ['xxhash-addon.test.js'], { stdio: 'inherit', env: { ...process.env, XXHASH_FORCE_NAPI: '1' } }); process.exit(r.status ?? 1);\"",
     "test:v8": "node xxhash-addon.test.js",
     "test:napi": "node -e \"const cp = require('node:child_process'); const r = cp.spawnSync(process.execPath, ['xxhash-addon.test.js'], { stdio: 'inherit', env: { ...process.env, XXHASH_FORCE_NAPI: '1' } }); process.exit(r.status ?? 1);\"",
-    "test:scripts": "node --test scripts/fetch-v8-fast-api-header.test.js scripts/generate-platform-packages.test.js scripts/prepare-release.test.js scripts/publish-release.test.js scripts/start-release.test.js scripts/verify-packed-install.test.js scripts/verify-release.test.js",
+    "test:scripts": "node --test scripts/audit-binary.test.js scripts/fetch-v8-fast-api-header.test.js scripts/generate-platform-packages.test.js scripts/prepare-release.test.js scripts/publish-release.test.js scripts/start-release.test.js scripts/verify-packed-install.test.js scripts/verify-release.test.js",
     "benchmark": "node benchmark.js",
     "ci:build": "node scripts/build.js --all --verbose --ensure",
     "debug:build": "node scripts/build.js --all --debug --verbose --ensure",

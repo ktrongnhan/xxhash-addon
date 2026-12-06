@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <new>
 
 #include "common/xxh_common.h"
 
@@ -178,13 +179,19 @@ struct EnvState {
     }
   }
 
+  static EnvState* Create() {
+    void* mem = addon_alloc_aligned64(sizeof(EnvState));
+    return mem != nullptr ? new (mem) EnvState() : nullptr;
+  }
+
   static void WeakCtxCallback(const v8::WeakCallbackInfo<WeakCtxHolder>& info) {
     WeakCtxHolder* holder = info.GetParameter();
     EnvState* env = holder->env;
     BoundContext* ctx = holder->ctx;
     holder->weak.Reset();
     ctx->weak_handle = nullptr;
-    delete holder;
+    holder->~WeakCtxHolder();
+    std::free(holder);
     if (!env->cleaning_up) {
       env->ReleaseBoundContext(ctx);
     }
@@ -196,7 +203,8 @@ struct EnvState {
     HasherImpl* h = holder->hasher;
     holder->weak.Reset();
     h->weak_handle = nullptr;
-    delete holder;
+    holder->~WeakHasherHolder();
+    std::free(holder);
     if (!env->cleaning_up) {
       env->DestroyHasher(h);
     }
@@ -204,17 +212,23 @@ struct EnvState {
 
   v8::Local<v8::External> WrapBoundContext(BoundContext* ctx) {
     v8::Local<v8::External> ext = MakeExternal(isolate, ctx);
-    auto* holder = new WeakCtxHolder{this, ctx, v8::Global<v8::External>(isolate, ext)};
-    holder->weak.SetWeak(holder, WeakCtxCallback, v8::WeakCallbackType::kParameter);
-    ctx->weak_handle = holder;
+    void* mem = std::malloc(sizeof(WeakCtxHolder));
+    if (ADDON_LIKELY(mem != nullptr)) {
+      auto* holder = new (mem) WeakCtxHolder{this, ctx, v8::Global<v8::External>(isolate, ext)};
+      holder->weak.SetWeak(holder, WeakCtxCallback, v8::WeakCallbackType::kParameter);
+      ctx->weak_handle = holder;
+    }
     return ext;
   }
 
   v8::Local<v8::External> WrapHasher(HasherImpl* h) {
     v8::Local<v8::External> ext = MakeExternal(isolate, h);
-    auto* holder = new WeakHasherHolder{this, h, v8::Global<v8::External>(isolate, ext)};
-    holder->weak.SetWeak(holder, WeakHasherCallback, v8::WeakCallbackType::kParameter);
-    h->weak_handle = holder;
+    void* mem = std::malloc(sizeof(WeakHasherHolder));
+    if (ADDON_LIKELY(mem != nullptr)) {
+      auto* holder = new (mem) WeakHasherHolder{this, h, v8::Global<v8::External>(isolate, ext)};
+      holder->weak.SetWeak(holder, WeakHasherCallback, v8::WeakCallbackType::kParameter);
+      h->weak_handle = holder;
+    }
     return ext;
   }
 
@@ -229,7 +243,8 @@ struct EnvState {
         auto* holder = static_cast<WeakHasherHolder*>(h->weak_handle);
         h->weak_handle = nullptr;
         holder->weak.Reset();
-        delete holder;
+        holder->~WeakHasherHolder();
+        std::free(holder);
       }
       addon_free_aligned64(h);
     }
@@ -241,7 +256,8 @@ struct EnvState {
         auto* holder = static_cast<WeakCtxHolder*>(ctx->weak_handle);
         ctx->weak_handle = nullptr;
         holder->weak.Reset();
-        delete holder;
+        holder->~WeakCtxHolder();
+        std::free(holder);
       }
       addon_free_aligned64(ctx);
     }
@@ -257,7 +273,8 @@ struct EnvState {
     env->bytes_pool_ref.Reset();
     env->self_external.Reset();
 
-    delete env;
+    env->~EnvState();
+    addon_free_aligned64(env);
   }
 };
 

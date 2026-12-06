@@ -36,7 +36,11 @@ static void InitModule(
   addon_init_x86_dispatch();
 
   v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  auto* env = new EnvState();
+  EnvState* env = EnvState::Create();
+  if (ADDON_UNLIKELY(env == nullptr)) {
+    ThrowRangeError(isolate, "Out of memory initializing xxhash-addon");
+    return;
+  }
   env->isolate = isolate;
 
   /* Shared 16-byte BigUint64Array(2) for zero-HandleScope V8 Fast API 128-bit returns */
