@@ -131,6 +131,32 @@ ADDON_NOINLINE int napi_extract_binary_slow(
   size_t blen = 0;
   NapiEnvState *st = NULL;
 
+  /* DataView (required for runtimes like Deno where napi_get_buffer_info only accepts TypedArrays) */
+  {
+    bool is_dv = false;
+    if (napi_is_dataview(env, val, &is_dv) == napi_ok && is_dv) {
+      napi_value backing = NULL;
+      size_t byte_offset = 0;
+      if (napi_get_dataview_info(env, val, &blen, &raw, &backing, &byte_offset) == napi_ok) {
+        if (blen == 0u) {
+          bool detached = false;
+          if (backing != NULL &&
+              napi_is_detached_arraybuffer(env, backing, &detached) == napi_ok &&
+              detached) {
+            napi_throw_type_error(env, NULL, "Cannot use a detached ArrayBuffer");
+            return 0;
+          }
+          *out_data = (const uint8_t *)"";
+          *out_len = 0u;
+          return 1;
+        }
+        *out_data = (const uint8_t *)raw;
+        *out_len = blen;
+        return 1;
+      }
+    }
+  }
+
   /* ArrayBuffer (and SharedArrayBuffer directly on Node 24+) */
   if (napi_get_arraybuffer_info(env, val, &raw, &blen) == napi_ok) {
     if (blen == 0u) {
