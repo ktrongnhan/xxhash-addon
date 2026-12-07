@@ -24,7 +24,7 @@ function findJsonFiles(dir) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       files.push(...findJsonFiles(fullPath));
-    } else if (entry.name.endsWith('.json') && entry.name !== 'bench-compare-results.json') {
+    } else if (entry.name.endsWith('.json') && !entry.name.startsWith('bench-compare-')) {
       files.push(fullPath);
     }
   }

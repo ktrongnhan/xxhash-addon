@@ -216,7 +216,7 @@ jobs:
           BENCHMARK_OUTPUT: benchmark-results.json
         run: node benchmark.js
 
-      - name: Run vs-crc32 & raw-C overhead comparison (bench-compare.js)
+      - name: Run vs-crc32 & raw-C overhead comparison (V8 Fast API)
         shell: bash
         env:
           CC: ${{ matrix.cc != 'clang-cl' && matrix.cc || '' }}
@@ -226,6 +226,17 @@ jobs:
           BENCH_COMPARE_OUTPUT: bench-compare-results.json
         run: node scripts/bench-compare.js --json bench-compare-results.json
 
+      - name: Run vs-crc32 & raw-C overhead comparison (N-API v8 fallback)
+        shell: bash
+        env:
+          XXHASH_FORCE_NAPI: '1'
+          CC: ${{ matrix.cc != 'clang-cl' && matrix.cc || '' }}
+          USE_CLANG_CL: ${{ matrix.cc == 'clang-cl' && '1' || '0' }}
+          BENCHMARK_OS_LABEL: ${{ matrix.os_label }}
+          BENCHMARK_COMPILER: ${{ matrix.cc != 'clang-cl' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
+          BENCH_COMPARE_OUTPUT: bench-compare-napi-results.json
+        run: node scripts/bench-compare.js --json bench-compare-napi-results.json
+
       - name: Upload results
         uses: actions/upload-artifact@v4
         with:
@@ -233,6 +244,7 @@ jobs:
           path: |
             benchmark-results.json
             bench-compare-results.json
+            bench-compare-napi-results.json
           retention-days: 90
 
   summary:

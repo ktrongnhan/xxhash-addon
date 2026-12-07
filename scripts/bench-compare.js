@@ -422,6 +422,13 @@ function main() {
   const tReset = measureNs((n) => { for (let i = 0; i < n; i++) h3.reset(); });
   const tFullStream = measureNs((n) => { let x = 0n; for (let i = 0; i < n; i++) x = xxh3.createHasher().update(b32).digest(); return x; });
 
+  const b64k = Buffer.alloc(65536, 0xcd);
+  const tStream64k32 = measureNs((n) => { h32s.reset(); for (let i = 0; i < n; i++) h32s.update(b64k); return h32s.digest(); });
+  const tStream64k64 = measureNs((n) => { h64s.reset(); for (let i = 0; i < n; i++) h64s.update(b64k); return h64s.digest(); });
+  const tStream64k3 = measureNs((n) => { h3.reset(); for (let i = 0; i < n; i++) h3.update(b64k); return h3.digest(); });
+  const tStream64k128 = measureNs((n) => { h128s.reset(); for (let i = 0; i < n; i++) h128s.update(b64k); return h128s.digest(); });
+  const nsToGbps64k = (ns) => round2((65536 / (1 << 30)) / (ns / 1e9));
+
   console.log(`xxh3.hash(32B)                     : ${tDefault.toFixed(1)} ns`);
   console.log(`xxh3.withSeed(42n).hash(32B)       : ${tSeedReused.toFixed(1)} ns (${(tSeedReused / tDefault).toFixed(2)}x of default)`);
   console.log(`xxh3.withSecret(s).hash(32B)       : ${tSecReused.toFixed(1)} ns (${(tSecReused / tDefault).toFixed(2)}x of default)`);
@@ -430,6 +437,10 @@ function main() {
   console.log(`hasher.digest()                    : ${tDigest.toFixed(1)} ns`);
   console.log(`hasher.reset()                     : ${tReset.toFixed(1)} ns`);
   console.log(`createHasher().update(32B).digest(): ${tFullStream.toFixed(1)} ns`);
+  console.log(
+    `streaming 64KB [32/64/3/128]       : ` +
+    `${nsToGbps64k(tStream64k32)} / ${nsToGbps64k(tStream64k64)} / ${nsToGbps64k(tStream64k3)} / ${nsToGbps64k(tStream64k128)} GB/s`
+  );
 
   if (jsonOut) {
     const report = {
@@ -462,6 +473,16 @@ function main() {
         digest_ns: round2(tDigest),
         reset_ns: round2(tReset),
         full_stream_ns: round2(tFullStream),
+      },
+      streaming_64kb: {
+        xxh32_ns: round2(tStream64k32),
+        xxh32_gbps: nsToGbps64k(tStream64k32),
+        xxh64_ns: round2(tStream64k64),
+        xxh64_gbps: nsToGbps64k(tStream64k64),
+        xxh3_ns: round2(tStream64k3),
+        xxh3_gbps: nsToGbps64k(tStream64k3),
+        xxh128_ns: round2(tStream64k128),
+        xxh128_gbps: nsToGbps64k(tStream64k128),
       },
     };
     fs.writeFileSync(jsonOut, JSON.stringify(report, null, 2) + '\n', 'utf8');
