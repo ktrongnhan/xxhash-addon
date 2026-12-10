@@ -43,10 +43,20 @@ jobs:
             os_label: macos-x64
             cc: clang
             node_version: 24
+          # Windows x86_64 - ClangCL (release prebuild compiler)
+          - runner: windows-latest
+            os_label: win-x64
+            cc: clang-cl
+            node_version: 24
           # Windows x86_64 - MSVC
           - runner: windows-latest
             os_label: win-x64
             cc: msvc
+            node_version: 24
+          # Windows ARM64 - ClangCL (release prebuild compiler)
+          - runner: windows-11-arm
+            os_label: win-arm64
+            cc: clang-cl
             node_version: 24
           # Windows ARM64 - MSVC
           - runner: windows-11-arm
@@ -71,31 +81,53 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang
 
       - name: Detect compiler version (Unix)
-        if: matrix.cc != 'msvc'
+        if: matrix.cc != 'msvc' && matrix.cc != 'clang-cl'
         id: compiler_unix
         run: |
           VERSION=$(${{ matrix.cc }} --version | head -1)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Detect compiler version (Windows)
-        if: matrix.cc == 'msvc'
+        if: matrix.cc == 'msvc' || matrix.cc == 'clang-cl'
         id: compiler_win
         shell: pwsh
         run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsVersion = & $vswhere -latest -property installationVersion
-          echo "version=MSVC $vsVersion" >> $env:GITHUB_OUTPUT
+          if ("${{ matrix.cc }}" -eq "clang-cl") {
+            $clang = Get-Command clang-cl -ErrorAction SilentlyContinue
+            if (-not $clang) {
+              $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+              $vsPath = & $vswhere -latest -property installationPath
+              $clangPath = Join-Path $vsPath "VC\Tools\Llvm\x64\bin\clang-cl.exe"
+              if (-not (Test-Path $clangPath)) {
+                $clangPath = Join-Path $vsPath "VC\Tools\Llvm\ARM64\bin\clang-cl.exe"
+              }
+              $ver = (& $clangPath --version | Select-Object -First 1)
+            } else {
+              $ver = (& clang-cl --version | Select-Object -First 1)
+            }
+            echo "version=ClangCL $ver" >> "$env:GITHUB_OUTPUT"
+          } else {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vsVersion = & $vswhere -latest -property installationVersion
+            echo "version=MSVC $vsVersion" >> "$env:GITHUB_OUTPUT"
+          }
 
       - name: Build
-        run: npm install
+        run: npm ci --ignore-scripts && npm run ci:build
         env:
-          CC: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
-          CXX: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
+          CC: ${{ matrix.cc != 'msvc' && matrix.cc != 'clang-cl' && matrix.cc || '' }}
+          CXX: ${{ matrix.cc != 'msvc' && matrix.cc != 'clang-cl' && matrix.cc || '' }}
+          USE_CLANG_CL: ${{ matrix.cc == 'clang-cl' && '1' || '' }}
+
+      - name: Verify ClangCL toolset
+        if: matrix.cc == 'clang-cl'
+        shell: bash
+        run: grep -q '<PlatformToolset>ClangCL</PlatformToolset>' build/addon.vcxproj
 
       - name: Run benchmark
         shell: bash
         env:
-          BENCHMARK_COMPILER: ${{ matrix.cc != 'msvc' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
+          BENCHMARK_COMPILER: ${{ (matrix.cc == 'msvc' || matrix.cc == 'clang-cl') && steps.compiler_win.outputs.version || steps.compiler_unix.outputs.version }}
           BENCHMARK_OUTPUT: benchmark-results.json
         run: node benchmark.js
 
@@ -134,8 +166,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 41898282 is the GitHub user ID of github-actions[bot].
-          # This email format lets GitHub attribute commits to the bot's profile.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add README.md

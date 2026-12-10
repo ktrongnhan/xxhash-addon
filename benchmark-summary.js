@@ -38,6 +38,9 @@ function platformLabel(meta) {
 
 function compilerShort(compiler) {
   if (!compiler || compiler === 'unknown') return 'default';
+  const clangCl = compiler.match(/ClangCL.*?(\d+\.\d+\.\d+)/i);
+  if (clangCl) return `ClangCL ${clangCl[1]}`;
+  if (/ClangCL/i.test(compiler)) return 'ClangCL';
   const gcc = compiler.match(/gcc.*?(\d+\.\d+\.\d+)/i);
   if (gcc) return `GCC ${gcc[1]}`;
   const appleClang = compiler.match(/Apple clang.*?(\d+\.\d+\.\d+)/i);
@@ -73,9 +76,8 @@ benchmarks.sort((a, b) => {
   return key(a.metadata).localeCompare(key(b.metadata));
 });
 
-const hashColumns = ['XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+const hashColumns = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
 
-// ── Headline table (streaming @ 64 KB chunks) for README ──
 let md = '## Benchmark Results\n\n';
 md += '> Streaming throughput in GB/s at 64 KB chunks (higher is better). Median of 5 runs.\n\n';
 
@@ -95,7 +97,6 @@ for (const bench of benchmarks) {
     nodeShort(meta.nodeVersion),
   ];
 
-  // Use headline data (streaming @ 64 KB) if available, fall back to old format
   const source = bench.headline || bench.results;
   for (const name of hashColumns) {
     const r = source.find(x => x.name === name);
@@ -107,17 +108,14 @@ for (const bench of benchmarks) {
 
 md += `\n*Generated at ${new Date().toISOString()} with xxHash v0.8.4*\n`;
 
-// ── Detailed sweep tables (for Job Summary only) ──
 let detail = '';
 
 for (const section of ['streaming', 'oneshot']) {
-  // Check if any benchmark has this section
   if (!benchmarks.some(b => b[section] && b[section].length > 0)) continue;
 
   const title = section === 'streaming' ? 'Streaming' : 'One-shot';
   detail += `\n### ${title} Throughput by Buffer Size (GB/s)\n\n`;
 
-  // Collect all sizes from the first benchmark that has this section
   const ref = benchmarks.find(b => b[section] && b[section].length > 0);
   const sizes = [...new Set(ref[section].map(r => r.size_bytes))].sort((a, b) => a - b);
 
@@ -149,12 +147,10 @@ for (const section of ['streaming', 'oneshot']) {
   }
 }
 
-// Write headline + detail to Job Summary
 fs.appendFileSync(outputFile, md + detail, 'utf8');
 console.log('Summary written to', outputFile);
 console.log(md);
 
-// Optionally update README between markers (headline table only)
 if (readmePath) {
   const START_MARKER = '<!-- BENCHMARK_RESULTS_START -->';
   const END_MARKER = '<!-- BENCHMARK_RESULTS_END -->';

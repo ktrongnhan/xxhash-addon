@@ -1,6 +1,6 @@
 Yet another `xxhash` addon for Node.js which can be ***x50 times faster*** than `crypto` MD5
 
-__IMPORTANT__: `xxhash-addon` v2 is finally here. This is almost a re-work of this project with heavy focus on performance and consistency. [FAQ](https://github.com/ktrongnhan/xxhash-addon#FAQ) has some very good info that you may not want to miss.
+__IMPORTANT__: `xxhash-addon` v2 wraps [xxHash](https://github.com/Cyan4973/xxHash) `v0.8.4` in a pure-C99 Node-API v8 (`NAPI_VERSION=8`) addon with a heavy focus on performance, safety, and API versatility while staying 100% backwards-compatible across all `v2.x` releases.
 
 ![npm](https://img.shields.io/npm/v/xxhash-addon?style=plastic)
 ![NPM](https://img.shields.io/npm/l/xxhash-addon?style=plastic)
@@ -10,24 +10,22 @@ __IMPORTANT__: `xxhash-addon` v2 is finally here. This is almost a re-work of th
 
 Overview
 ===========
-`xxhash-addon` is a native addon for Node.js (>=8.6.0) written using N-API. It 'thinly' wraps [xxhash](https://github.com/Cyan4973/xxHash) `v0.8.4`, which has support for a new algorithm `XXH3` that has been showed to outperform its predecessor.
+`xxhash-addon` is a pure-C99 Node-API (`NAPI_VERSION=8`) native addon for Node.js (`>=16.0.0`), Bun, and Deno. It wraps [xxHash](https://github.com/Cyan4973/xxHash) `v0.8.4` (including `XXH32`, `XXH64`, `XXH3` 64-bit, and `XXH3` 128-bit) with:
 
-__IMPORTANT__: As of `v0.8.0`, XXH3 and XXH128 are now considered stable. Rush to the upstream [CHANGELOG](https://github.com/Cyan4973/xxHash/blob/v0.8.0/CHANGELOG) for the formal announcement! `xxhash-addon v1.4.0` is the first iteration packed with stable XXH3 and XXH128.
-
-Why v2?
-==========
-1. Greatly improved performance backed by benchmarks (see charts below.)
-2. Better consistency and smaller code size thanks to pure C-style wrapping.
-
+* Hybrid inlined small-input (`<= 240 B`) + runtime x86 AVX2/AVX-512 SIMD dispatch (`> 240 B`) and NEON on ARM64
+* Zero-`napi_unwrap` streaming hashers backed by private 64-byte-aligned `ArrayBuffer` states
+* Fast pooled `Buffer` digests (`hash` / `digest`) plus zero-allocation `hashInt`, `hashHex`, `hashInto`, `digestInt`, `digestHex`, and `digestInto`
+* Direct UTF-8 `string`, `Buffer`, `TypedArray`, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`, and async/sync stream hashing (`hashStream*`)
+* Always-on runtime argument, bounds, offset, and seed/secret validation
 
 CI Benchmarks
 ==========
 
 Benchmarks run automatically on every push to `master` and can also be triggered manually. Results are published as a [GitHub Actions Job Summary](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml) — click any workflow run to see the consolidated throughput table.
 
-**Coverage:** Linux x86_64/ARM64 (GCC + Clang), macOS x86_64/ARM64 (Clang), Windows x86_64/ARM64 (MSVC), Node.js 24.
+**Coverage:** Linux x86_64/ARM64 (GCC + Clang), macOS x86_64/ARM64 (Clang), Windows x86_64/ARM64 (ClangCL + MSVC), Node.js 24.
 
-The benchmark measures both **streaming** (`update()` + `digest()`) and **one-shot** (`hash()`) throughput across buffer sizes from 1 KB to 16 MB. Iterations are auto-tuned to ~1 s per measurement, with 2 warmup runs and 5 measured runs, reporting median throughput in GB/s. The headline table below shows streaming throughput at 64 KB chunks — the default `fs.createReadStream` buffer size.
+The benchmark measures both **streaming** (`update()` + `digest()`) and **one-shot** (`hash()`) throughput across buffer sizes from 1 KB to 16 MB, plus 32-byte small-key latency. Iterations are auto-tuned to ~1 s per measurement, with 2 warmup runs and 5 measured runs, reporting median throughput in GB/s. The headline table below shows streaming throughput at 64 KB chunks — the default `fs.createReadStream` buffer size.
 
 To run locally:
 ```bash
@@ -62,15 +60,14 @@ BENCHMARK_OUTPUT=results.json node benchmark.js
 
 Features
 ==========
-* `xxhash-addon` exposes xxhash's API in a friendly way for downstream consumption (see the Example of Usage section).
-* Covering all 4 variants of the algorithm: XXH32, XXH64, XXH3 64-bit, XXH3 128-bit.
-* Supporting XXH3 secret.
-* Consistently producing canonical (big-endian) form of hash values as per [xxhash's recommendation](https://github.com/Cyan4973/xxHash/blob/e2f4695899e831171ecd2e780078474712ea61d3/xxhash.h#L243).
-* The addon is extensively sanity-checked againts xxhash's sanity test suite to ensure that generated hashes are correct and align with xxhsum's (`xxhsum` is the official utility of xxhash). Check the file `xxhash-addon.test.js` to see how `xxhash-addon` is being tested.
-* Being seriously checked against memory safety and UB issues with ASan and UBSan. See [the CI](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/ci.yml) for how this is done.
-* Benchmarks are publicly available.
-* Minimal dependency: one tiny runtime dependency ([`node-gyp-build`](https://github.com/prebuild/node-gyp-build), 3 KB, zero transitive dependencies).
-* TypeScript support. `xxhash-addon` **is strongly recommended** to be used with TypeScript. Definitely check [FAQ](https://github.com/ktrongnhan/xxhash-addon#FAQ) before using the addon.
+* Covers all 4 xxHash variants: `XXHash32`, `XXHash64`, `XXHash3` (64-bit), and `XXHash128` (128-bit).
+* Supports seeds (`number`, `bigint`, or canonical 4-/8-byte binary buffers), XXH3 custom secrets (`>= 136` bytes), and combined `withSecretAndSeed(secret, seed)`.
+* Consistently produces canonical (big-endian) byte order as per [xxHash's recommendation](https://github.com/Cyan4973/xxHash/blob/e2f4695899e831171ecd2e780078474712ea61d3/xxhash.h#L243).
+* Accepts `Buffer`, `Uint8Array`, any `TypedArray`, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`, and UTF-8 `string` inputs directly.
+* Provides `hash`, `hashInt`, `hashHex`, `hashInto`, `hashStream`, `hashStreamInt`, `hashStreamHex`, `withSeed`, `withSecret`, `withSecretAndSeed`, `createHasher`, `clone`, and chainable `update` / `reset`.
+* Extensively tested against xxHash's official sanity vectors, `worker_threads`, cross-realm `node:vm`, and ASan/UBSan/LSan sanitizers.
+* Minimal dependency: one tiny runtime dependency ([`node-gyp-build`](https://github.com/prebuild/node-gyp-build), 3 KB, zero transitive dependencies) with automatic source compilation fallback.
+* Full TypeScript definitions (`index.d.ts`) and ESM + CommonJS support.
 
 Installation
 =========
@@ -80,224 +77,175 @@ npm install xxhash-addon
 
 TypeScript projects need `@types/node` for the addon's `Buffer` types. Use the version that matches your Node.js major version.
 
-Prebuilt binaries are included for the following platforms -- no C compiler required:
+Prebuilt binaries are included for the following platforms — no C compiler required:
 
 | Platform | Architecture |
 |----------|-------------|
-| Linux (glibc) | x64, arm64 |
-| Linux (musl/Alpine) | x64, arm64 |
-| macOS | x64 (Intel), arm64 (Apple Silicon) |
-| Windows | x64, arm64 |
+| Linux (glibc `>= 2.28`) | x64, arm64 |
+| Linux (musl / Alpine) | x64, arm64 |
+| macOS | x64 (Intel, `>= 10.15`), arm64 (Apple Silicon, `>= 11.0`) |
+| Windows | x64, arm64 (built with ClangCL + static CRT) |
 
-For other platforms, the addon falls back to compiling from source via `node-gyp`, which requires a C toolchain:
-
-On a Windows machine
-
-```bash
-npm install --global --production windows-build-tools
-```
-
-On a Debian/Ubuntu machine
-
-```bash
-sudo apt-get update && sudo apt-get install python g++ make
-```
-
-On a RHEL/CentOS machine
-
-If you are on RHEL 6 or 7, you would need to install GCC/G++ >= 6.3 via `devtoolset-` for the module to compile. See [SCL](https://www.softwarecollections.org/en/scls/rhscl/devtoolset-6/).
-
-On a Mac
-
-Install `Xcode command line tools`
+For other platforms, the addon falls back to compiling from source via `node-gyp`, which requires a C99 toolchain (GCC, Clang, or MSVC / ClangCL) and Python 3.
 
 
 Example
 =========
 
-In a Node.js ES module, use a named import.
+In a Node.js ES module, use named imports:
 
 ```javascript
-import { XXHash3 } from 'xxhash-addon';
+import { XXHash3, XXHash128 } from 'xxhash-addon';
 
-console.log(XXHash3.hash(Buffer.from('hello there')).toString('hex'));
+// Fast one-shot hashing (Buffer, TypedArray, ArrayBuffer, or UTF-8 string)
+console.log(XXHash3.hashHex('hello there'));        // fixed-width lowercase hex
+console.log(XXHash3.hashInt('hello there'));        // unsigned 64-bit BigInt
+console.log(XXHash3.hash(Buffer.from('hello there'))); // canonical 8-byte Buffer
+
+// Zero-allocation write into an existing Uint8Array / Buffer (transferable!)
+const out = new Uint8Array(XXHash128.byteLength);
+XXHash128.hashInto('hello there', out);
+
+// Seeded & secret one-shot / streaming facades
+const seeded = XXHash3.withSeed(42n);
+console.log(seeded.hashHex('hello there'));
+
+const secret = Buffer.alloc(192, 0x5a);
+const keyed = XXHash3.withSecret(secret);
+console.log(keyed.hashInt('hello there'));
+
+// Streaming with chaining and clone()
+const hasher = new XXHash3(42n).update('hello ').update('there');
+const snapshot = hasher.clone();
+console.log(hasher.digestHex());
+hasher.reset().update('next payload');
+
+// Hashing Node Readable streams, Web ReadableStream, AsyncIterable, or Iterable
+import fs from 'node:fs';
+const fileHash = await XXHash3.hashStreamHex(fs.createReadStream('package.json'));
+console.log(fileHash);
 ```
 
-In CommonJS, use `require`.
+In CommonJS, use `require`:
 
 ```javascript
 const { XXHash32, XXHash3 } = require('xxhash-addon');
 
-// Hash a string using the static one-shot method.
-const salute = 'hello there';
-const buf_salute = Buffer.from(salute);
-console.log(XXHash32.hash(buf_salute).toString('hex'));
-
-// Digest a byte-stream (hash a buffer piece by piece).
+console.log(XXHash32.hashHex('hello there'));
 const hasher32 = new XXHash32(Buffer.from([0, 0, 0, 0]));
-hasher32.update(buf_salute.slice(0, 3));
+hasher32.update(Buffer.from('hel')).update(Buffer.from('lo there'));
 console.log(hasher32.digest().toString('hex'));
-hasher32.update(buf_salute.slice(3));
-console.log(hasher32.digest().toString('hex'));
-
-// Reset the hasher for another hashing.
-hasher32.reset();
-
-// Using secret for XXH3
-// Same constructor call syntax, but hasher switches to secret mode whenever
-// it gets a buffer of at least 136 bytes.
-const hasher3 = new XXHash3(require('fs').readFileSync('package-lock.json'));
 ```
 
 
 FAQ
 =========
 
-1. Why TypeScript?
-* Short answer: for much better performance and security.
-* Long answer:
-Dynamic type check is so expensive that it can hurt performance. In the world with no TypeScript, the streaming `update()` method had to check whether the buffer passed to it was an actual Node's `Buffer`. Failing to detect Buffer type might cause `v8` to `CHECK` and crashed Node process. Such dynamic type check could degrade performance of `xxhash-addon` by 10-15% per my onw benchmark on a low-end Intel Mac mini (on Apple Silicon, the difference is neglectable though.)
+1. **Are runtime type checks always enabled?**
+   Yes. As of v2.2, runtime argument, bounds, offset, and seed/secret validation is always enabled in the pure-C99 Node-API layer with minimal overhead (~1 single `napi_get_buffer_info` fast-path call for binary inputs). Invalid arguments throw clean `TypeError` / `RangeError` exceptions instead of crashing.
 
-So how does TypeScript (TS) help? Static type check.
+2. **Can I transfer the `Buffer` returned by `hash()` or `digest()` to a `Worker` via `postMessage(..., [buf.buffer])`?**
+   No — for maximum speed (~5× faster than `napi_create_buffer`), `hash()` and `digest()` allocate from Node.js's built-in non-transferable `Buffer.allocUnsafe()` slab pool. If you need a transferable `ArrayBuffer`, pass your own `Uint8Array` to `hashInto()` or `digestInto()`:
+   ```javascript
+   const out = XXHash3.hashInto(input, new Uint8Array(XXHash3.byteLength));
+   worker.postMessage(out, [out.buffer]);
+   ```
 
-There is still a theoretical catch. TS' type system is structural so in a corner case where you have a class that is structurally like `Buffer` and you pass an instance of that class to `update()`. This is an extreme case that should never happen in practice. Nevertheless, there are official techniques to 'force' nominal typing. Check https://www.typescriptlang.org/play#example/nominal-typing for an in-depth.
-
-If you don't use TS then you probably want to enable run-time type check of `xxhash-addon`. Uncomment the line `# "defines": [ "ENABLE_RUNTIME_TYPE_CHECK" ]` in `binding.gyp` and re-compile the addon. Use this at your own risk.
+3. **Is `items.map(XXHash3.hash)` safe?**
+   Yes. `hash(input)`, `hashInt(input)`, and `hashHex(input)` are strictly single-argument methods — extra arguments passed by `Array.prototype.map` (index, array) are ignored. Use `withSeed(seed)` / `withSecret(secret)` / `withSecretAndSeed(secret, seed)` for keyed hashing.
 
 
 Development
 =========
 
-This is for people who are interested in creating a PR.
-
-**How to clone?**
-
 ```bash
 git clone https://github.com/ktrongnhan/xxhash-addon
 git submodule update --init
-npm run debug:build
-npm run benchmark
+npm ci --ignore-scripts
+npm run ci:build
 npm test
-```
-Note: `debug:build` compiles and links with Address Sanitizer (`-fsanitze=address`). `npm test` may not work out-of-the-box on macOS.
-
-**How to debug asan build?**
-
-You may have troubles running tests with asan build. Here is my snippet to get it running under `lldb` on macOS.
-
-```bash
-$ lldb node -- --test xxhash-addon.test.js
-(lldb) env DYLD_INSERT_LIBRARIES=/Library/Developer/CommandLineTools/usr/lib/clang/13.1.6/lib/darwin/libclang_rt.asan_osx_dynamic.dylib
-(lldb) env ASAN_OPTIONS=detect_leaks=1
-(lldb) breakpoint set -f src/addon.c -l 100
-(lldb) run
-(lldb) next
+npm run test:scripts
+npm run audit:binary
+npm run benchmark
 ```
 
-OR
+**Sanitizer testing (ASan + UBSan):**
 
 ```bash
-DYLD_INSERT_LIBRARIES=$(clang --print-file-name=libclang_rt.asan_osx_dynamic.dylib) ASAN_OPTIONS=detect_leaks=1 node --test xxhash-addon.test.js
-```
-
-Key takeaways:
-* If you see an error saying ASan Interceptor is loaded too late, set the env `DYLD_INSERT_LIBRARIES`. You need to use absolute path to your Node.js binary as well. Curious why? [An interesting article](https://jonasdevlieghere.com/sanitizing-python-modules).
-* ASan doesn't detect mem-leak on macOS by default. You may want to turn this on with the env `ASAN_OPTIONS=detect_leaks=1`.
-
-If you are debugging on Linux with GCC as your default compiler, here is a helpful oneliner:
-
-```bash
-$ LD_PRELOAD=$(gcc -print-file-name=libasan.so) LSAN_OPTIONS=suppressions=suppr.lsan DEBUG=1 node --test xxhash-addon.test.js
+npm run debug:build
+# macOS:
+DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node --expose-gc xxhash-addon.test.js
+# Linux:
+LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node --expose-gc xxhash-addon.test.js
 ```
 
 **How to upgrade xxHash?**
-
-Everything should be set up already. Just pull from the release branch of xxHash.
 
 ```bash
 git submodule update --remote
 git status
 git add xxHash
 git commit -m "Bump xxHash to..."
-git push origin your_name/upgrade_deps
 ```
-
-
 
 
 Releasing (maintainers)
 ===========
 
-Keep release notes under `## Unreleased` in `CHANGELOG.md`. To release, open [Actions → Release](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/release.yml), select `master`, and enter a new stable version such as `2.1.1` without a `v` prefix.
+Keep release notes under `## Unreleased` in `CHANGELOG.md`. To release, open [Actions → Release](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/release.yml), select `master`, and enter a new stable version such as `2.2.0` without a `v` prefix.
 
 - Leave **Dry run** checked to preview the version/changelog diff and build/test the package without pushing commits, creating PRs or tags, or publishing to npm.
-- Uncheck **Dry run** to update both package version files and move the Unreleased notes under the new version. The workflow creates and merges a release metadata PR, then automatically starts a second Release run from the merged commit so npm provenance identifies the release source. It builds and tests all eight prebuild targets, publishes the inspected tarball with provenance, creates the Git tag and GitHub Release using the changelog notes, and checks npm's tarball integrity and provenance metadata. Benchmarks are not rerun.
+- Uncheck **Dry run** to update both package version files and move the Unreleased notes under the new version. The workflow creates and merges a release metadata PR, then automatically starts a second Release run from the merged commit so npm provenance identifies the release source. It builds, audits, and tests all eight prebuild targets (`manylinux_2_28` glibc x64/arm64, Alpine musl x64/arm64, macOS x64/arm64, Windows ClangCL x64/arm64), publishes the inspected tarball with provenance, creates the Git tag and GitHub Release using the changelog notes, and checks npm's tarball integrity and provenance metadata.
 
-Branch protections still apply. If a required review blocks the metadata PR, merge that PR and start Release again with the same version. The workflow accepts an already prepared, unpublished version, and rejects downgrades, existing tags, and versions already on npm.
-
-Publishing requires one-time authentication setup: configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) for owner `ktrongnhan`, repository `xxhash-addon`, workflow `release.yml`, with direct `npm publish` allowed; alternatively, provide the existing `NPM_TOKEN` repository secret with publishing access. The publish job already grants `id-token: write` and requests provenance.
-
-To check release preparation and retries locally, run `node --test scripts/*.test.js` (Node.js 24; no dependency installation required).
+To check release preparation and binary audit scripts locally, run `node --test scripts/*.test.js` (Node.js 20+; no dependency installation required).
 
 
 API reference
 ===========
 
-### Streaming Interface
-```
-export interface XXHash {
-  update(data: Buffer): void;
+See [index.d.ts](./index.d.ts) for the complete TypeScript declarations.
+
+```ts
+export type BinaryInput = ArrayBufferView | ArrayBuffer | SharedArrayBuffer;
+export type HashInput = BinaryInput | string;
+export type StreamInput =
+  | NodeJS.ReadableStream
+  | ReadableStream<HashInput>
+  | AsyncIterable<HashInput>
+  | Iterable<HashInput>;
+export type Seed32 = number | bigint | BinaryInput;
+export type Seed64 = number | bigint | BinaryInput;
+
+export interface XXHash<TInt extends number | bigint = number | bigint, TByteLength extends number = number> {
+  readonly byteLength: TByteLength;
+  update(data: HashInput): this;
   digest(): Buffer;
-  reset(): void;
+  digestInt(): TInt;
+  digestHex(): string;
+  digestInto<T extends Uint8Array>(out: T, offset?: number): T;
+  reset(): this;
+  clone(): this;
+}
+
+export interface BoundHashFunction<THasher, TInt, TByteLength> {
+  readonly byteLength: TByteLength;
+  hash(data: HashInput): Buffer;
+  hashInt(data: HashInput): TInt;
+  hashHex(data: HashInput): string;
+  hashInto<T extends Uint8Array>(data: HashInput, out: T, offset?: number): T;
+  hashStream(stream: StreamInput): Promise<Buffer>;
+  hashStreamInt(stream: StreamInput): Promise<TInt>;
+  hashStreamHex(stream: StreamInput): Promise<string>;
+  createHasher(): THasher;
 }
 ```
 
-### XXHash32
-```
-export class XXHash32 implements XXHash {
-  constructor(seed: Buffer); // Buffer must be 4-byte long.
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer; // One-shot with default seed (zero).
-}
-```
-
-### XXHash64
-```
-export class XXHash64 implements XXHash {
-  constructor(seed: Buffer); // Buffer must be 4- or 8-byte long.
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer; // One-shot with default seed (zero).
-}
-```
-
-### XXHash3
-```
-export class XXHash3 implements XXHash {
-  constructor(seed_or_secret: Buffer); // For using seed: Buffer must be 4- or 8-byte long; for using secret: must be at least 136-byte long.
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer; // One-shot with default seed (zero).
-}
-```
-
-### XXHash128
-```
-export class XXHash128 implements XXHash {
-  constructor(seed_or_secret: Buffer); // For using seed: Buffer must be 4- or 8-byte long; for using secret: must be at least 136-byte long.
-  update(data: Buffer): void;
-  digest(): Buffer;
-  reset(): void;
-  static hash(data: Buffer): Buffer; // One-shot with default seed (zero).
-}
-```
-
+* **`XXHash32`**: `byteLength = 4`, `digestInt() / hashInt(): number` (`uint32`), `new XXHash32(seed?: Seed32)`, `withSeed(seed?: Seed32)`.
+* **`XXHash64`**: `byteLength = 8`, `digestInt() / hashInt(): bigint` (`uint64`), `new XXHash64(seed?: Seed64)`, `withSeed(seed?: Seed64)`.
+* **`XXHash3`**: `byteLength = 8`, `digestInt() / hashInt(): bigint` (`uint64`), `new XXHash3(seedOrSecret?: Seed64 | BinaryInput)`, `withSeed(seed?: Seed64)`, `withSecret(secret: BinaryInput)`, `withSecretAndSeed(secret: BinaryInput, seed: Seed64)`.
+* **`XXHash128`**: `byteLength = 16`, `digestInt() / hashInt(): bigint` (`uint128`), `new XXHash128(seedOrSecret?: Seed64 | BinaryInput)`, `withSeed(seed?: Seed64)`, `withSecret(secret: BinaryInput)`, `withSecretAndSeed(secret: BinaryInput, seed: Seed64)`.
 
 
 Licence
 ===========
-The project is licensed under BSD-2-Clause.
+The project is licensed under BSD-2-Clause. Bundled `xxHash` is licensed under BSD-2-Clause (`xxHash/LICENSE`).

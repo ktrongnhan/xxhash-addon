@@ -1,108 +1,227 @@
 {
-  "target_defaults": {
-    "include_dirs": [
-      "xxHash",
-      "src"
-    ],
-    "sources": [
-      "src/addon.c",
-      "src/xxhash128_addon.c",
-      "src/xxhash3_addon.c",
-      "src/xxhash64_addon.c",
-      "src/xxhash32_addon.c",
-      "xxHash/xxhash.c"
-    ],
-    # "defines": [ "ENABLE_RUNTIME_TYPE_CHECK" ]
+  "variables": {
+    "is_debug%": "<!(node -e \"process.stdout.write(process.env.DEBUG === '1' ? 'yes' : 'no')\")",
+    "use_clang_cl%": "<!(node -e \"process.stdout.write(process.env.USE_CLANG_CL === '1' ? 'yes' : 'no')\")",
+    "macos_target%": "<!(node -e \"process.stdout.write(process.env.MACOSX_DEPLOYMENT_TARGET || (process.arch === 'arm64' ? '11.0' : '10.15'))\")"
   },
   "targets": [
     {
       "target_name": "addon",
+      "include_dirs": [
+        "xxHash",
+        "src"
+      ],
+      "sources": [
+        "src/addon.c",
+        "src/algo_ops.c",
+        "src/input.c",
+        "src/hex_lut.c"
+      ],
+      "defines": [
+        "NAPI_VERSION=8",
+        "XXH3_STREAM_USE_STACK=1"
+      ],
       "conditions": [
         [
           "target_arch=='x64' or target_arch=='ia32'",
           {
-            "sources": ["xxHash/xxh_x86dispatch.c"],
-            "defines": ["XXHASH_DISPATCH=1"]
+            "sources": [
+              "xxHash/xxh_x86dispatch.c"
+            ],
+            "defines": [
+              "XXHASH_DISPATCH=1"
+            ]
           }
         ],
         [
-          "(OS!='win' and '<!(echo $DEBUG)'=='1') or (OS=='win' and '<!(echo %DEBUG%)'=='1')",
+          "OS=='win' and use_clang_cl=='yes'",
           {
-            # Sanitizer build: same as release (-O3 + defines) but with
-            # ASan, UBSan, and debug symbols. Tests the actual code users get.
-            "cflags": [
-              "-g",
-              "-O3",
-              "-std=c99",
-              "-pedantic",
-              "-Wall",
-              "-Wextra",
-              "-Werror",
-              "-Wstrict-prototypes",
-              "-fsanitize=address",
-              "-fsanitize=undefined",
-            ],
-            "ldflags": [
-              "-fsanitize=address",
-              "-fsanitize=undefined",
-            ],
-            "defines": [
-              "XXH3_STREAM_USE_STACK=1",
-            ],
-            "xcode_settings": {
-              "GCC_OPTIMIZATION_LEVEL": "3",
-              "OTHER_CFLAGS": [
-                "-g",
-                "-O3",
-                "-std=c99",
-                "-pedantic",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-Wstrict-prototypes",
-                "-fsanitize=address",
-                "-fsanitize=undefined",
-              ],
-              "OTHER_LDFLAGS": [
-                "-fsanitize=address",
-                "-fsanitize=undefined"
-              ]
-            },
-            "msvs_settings": {
-              "VCCLCompilerTool": {
-                "BasicRuntimeChecks": 3, # /RTC1
-                "MinimalRebuild": "false",
-                "OmitFramePointers": "false",
-                "Optimization": 2, # /O2, max speed (match release)
-                "WarningLevel": 4, # /W4, max level of warning
+            "msbuild_toolset": "ClangCL",
+            "configurations": {
+              "Release": {
+                "msbuild_toolset": "ClangCL"
+              },
+              "Debug": {
+                "msbuild_toolset": "ClangCL"
               }
             }
+          }
+        ],
+        [
+          "is_debug=='yes'",
+          {
+            "conditions": [
+              [
+                "OS=='linux'",
+                {
+                  "cflags": [
+                    "-g",
+                    "-O3",
+                    "-fvisibility=hidden",
+                    "-pedantic",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fsanitize=address",
+                    "-fsanitize=undefined",
+                    "-fno-sanitize-recover=all"
+                  ],
+                  "cflags_c": [
+                    "-std=c99",
+                    "-Wstrict-prototypes"
+                  ],
+                  "ldflags": [
+                    "-fsanitize=address",
+                    "-fsanitize=undefined",
+                    "-Wl,--as-needed"
+                  ]
+                }
+              ],
+              [
+                "OS=='mac'",
+                {
+                  "xcode_settings": {
+                    "MACOSX_DEPLOYMENT_TARGET": "<(macos_target)",
+                    "GCC_C_LANGUAGE_STANDARD": "c99",
+                    "GCC_OPTIMIZATION_LEVEL": "3",
+                    "GCC_SYMBOLS_PRIVATE_EXTERN": "YES",
+                    "OTHER_CFLAGS": [
+                      "-g",
+                      "-O3",
+                      "-std=c99",
+                      "-fvisibility=hidden",
+                      "-pedantic",
+                      "-Wall",
+                      "-Wextra",
+                      "-Werror",
+                      "-Wstrict-prototypes",
+                      "-fsanitize=address",
+                      "-fsanitize=undefined",
+                      "-fno-sanitize-recover=all"
+                    ],
+                    "OTHER_LDFLAGS": [
+                      "-fsanitize=address",
+                      "-fsanitize=undefined",
+                      "-Wl,-dead_strip_dylibs"
+                    ]
+                  }
+                }
+              ],
+              [
+                "OS=='win'",
+                {
+                  "msvs_settings": {
+                    "VCCLCompilerTool": {
+                      "Optimization": 0,
+                      "BasicRuntimeChecks": 3,
+                      "OmitFramePointers": "false",
+                      "WarningLevel": 4
+                    }
+                  }
+                }
+              ]
+            ]
           },
           {
-            "cflags": [
-              "-O3",
-              "-std=c99",
-            ],
-            "defines": [
-              "XXH3_STREAM_USE_STACK=1",
-            ],
-            "msvs_settings": {
-              "VCCLCompilerTool": {
-                "Optimization": 2, # /O2, max speed
-                # "CompileAs": 1 # /TC, compile as C
-              }
-            },
-            "xcode_settings": {
-              "GCC_OPTIMIZATION_LEVEL": "3", # stop gyp from defaulting to -Os
-              "OTHER_CFLAGS": [
-                "-O3",
-                "-std=c99",
+            "conditions": [
+              [
+                "OS=='linux'",
+                {
+                  "cflags": [
+                    "-O3",
+                    "-fvisibility=hidden",
+                    "-flto"
+                  ],
+                  "cflags_c": [
+                    "-std=c99"
+                  ],
+                  "ldflags": [
+                    "-flto",
+                    "-Wl,--as-needed"
+                  ]
+                }
+              ],
+              [
+                "OS=='mac'",
+                {
+                  "xcode_settings": {
+                    "MACOSX_DEPLOYMENT_TARGET": "<(macos_target)",
+                    "GCC_C_LANGUAGE_STANDARD": "c99",
+                    "GCC_OPTIMIZATION_LEVEL": "3",
+                    "GCC_SYMBOLS_PRIVATE_EXTERN": "YES",
+                    "OTHER_CFLAGS": [
+                      "-O3",
+                      "-std=c99",
+                      "-fvisibility=hidden",
+                      "-flto"
+                    ],
+                    "OTHER_LDFLAGS": [
+                      "-flto",
+                      "-Wl,-dead_strip_dylibs"
+                    ]
+                  }
+                }
+              ],
+              [
+                "OS=='win' and use_clang_cl=='yes'",
+                {
+                  "msvs_settings": {
+                    "VCCLCompilerTool": {
+                      "Optimization": 2,
+                      "RuntimeLibrary": 0,
+                      "WholeProgramOptimization": "false",
+                      "AdditionalOptions": [
+                        "/clang:-O3",
+                        "/clang:-std=c99",
+                        "/Brepro"
+                      ],
+                      "AdditionalOptions!": [
+                        "-fprofile-use=$(SolutionDir)node.profdata"
+                      ]
+                    },
+                    "VCLinkerTool": {
+                      "LinkTimeCodeGeneration": 0,
+                      "GenerateDebugInformation": "false",
+                      "AdditionalOptions": [
+                        "/Brepro"
+                      ],
+                      "AdditionalOptions!": [
+                        "-fprofile-use=$(SolutionDir)node.profdata"
+                      ]
+                    }
+                  }
+                }
+              ],
+              [
+                "OS=='win' and use_clang_cl!='yes'",
+                {
+                  "msvs_settings": {
+                    "VCCLCompilerTool": {
+                      "Optimization": 2,
+                      "IntrinsicFunctions": "true",
+                      "FavorSizeOrSpeed": 1,
+                      "InlineFunctionExpansion": 2,
+                      "RuntimeLibrary": 0,
+                      "WholeProgramOptimization": "true",
+                      "AdditionalOptions": [
+                        "/Ob3",
+                        "/Brepro"
+                      ]
+                    },
+                    "VCLinkerTool": {
+                      "LinkTimeCodeGeneration": 1,
+                      "GenerateDebugInformation": "false",
+                      "AdditionalOptions": [
+                        "/Brepro"
+                      ]
+                    }
+                  }
+                }
               ]
-            }
+            ]
           }
         ]
       ]
     }
   ]
 }
-

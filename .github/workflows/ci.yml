@@ -17,14 +17,20 @@ jobs:
           - windows-latest
         node_version:
           - 20
+          - 22
           - 24
-        exclude:
-          - os: windows-latest
-            node_version: 20
         include:
-          - os: windows-2022
-            node_version: 20
-    name: Node ${{ matrix.node_version }} on ${{ matrix.os }}
+          - os: ubuntu-latest
+            node_version: 26
+          - os: macos-latest
+            node_version: 26
+          - os: windows-latest
+            node_version: 24
+            use_clang_cl: '1'
+          - os: windows-latest
+            node_version: 26
+            use_clang_cl: '1'
+    name: Node ${{ matrix.node_version }} on ${{ matrix.os }}${{ matrix.use_clang_cl == '1' && ' (ClangCL)' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,18 +39,29 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node_version }}
-      - run: npm install
-      - run: npm test
+      - name: Build native addon
+        run: npm install --ignore-scripts && npm run ci:build
+        env:
+          USE_CLANG_CL: ${{ matrix.use_clang_cl || '' }}
+      - name: Verify ClangCL toolset (Windows ClangCL)
+        if: matrix.use_clang_cl == '1'
+        shell: bash
+        run: grep -q '<PlatformToolset>ClangCL</PlatformToolset>' build/addon.vcxproj
+      - name: Run unit tests
+        run: npm test
+      - name: Run script tests
+        run: npm run test:scripts
+      - name: Audit compiled binary
+        run: npm run audit:binary
       - name: Package and Install
         shell: bash
         run: |
           npm pack
-          mkdir ~/package_install
+          mkdir -p ~/package_install
           cp xxhash-addon-*.tgz test/consumer/imports.mjs ~/package_install
           cd ~/package_install
           npm install xxhash-addon-*.tgz
           node imports.mjs
-
       - name: Compile and run TypeScript CommonJS and ESM consumers
         if: matrix.os == 'ubuntu-latest' && matrix.node_version == 24
         run: |
@@ -55,6 +72,85 @@ jobs:
           ./node_modules/.bin/tsc -p .
           node typed.cjs
           node typed.mjs
+
+  verify-manylinux:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64
+            node_arch: x64
+          - runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            node_arch: arm64
+    name: manylinux_2_28 (${{ matrix.node_arch }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build, test, and audit inside manylinux_2_28
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+            NODE_VER="v24.13.1"
+            TARBALL="node-${NODE_VER}-linux-${{ matrix.node_arch }}.tar.xz"
+            curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${TARBALL}"
+            curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt"
+            grep " ${TARBALL}$" SHASUMS256.txt | sha256sum -c -
+            tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
+            rm -f "${TARBALL}" SHASUMS256.txt
+            npm ci --ignore-scripts
+            npm run ci:build
+            npm test
+            node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
+          '
+
+  verify-musl:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    name: Alpine musl (${{ matrix.arch }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build, test, and audit inside Alpine
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c '
+            apk add --no-cache python3 make g++ binutils
+            npm ci --ignore-scripts
+            npm run ci:build
+            npm test
+            node scripts/audit-binary.js build/Release/addon.node --musl
+          '
+
+  verify-runtimes:
+    runs-on: ubuntu-latest
+    name: Alternative runtimes (Bun & Deno)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build native addon
+        run: npm ci --ignore-scripts && npm run ci:build
+      - uses: oven-sh/setup-bun@v2
+      - name: Smoke test under Bun
+        run: bun test/consumer/runtime-smoke.mjs
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Smoke test under Deno
+        run: deno run --allow-read --allow-ffi --allow-env test/consumer/runtime-smoke.mjs
 
   sanitizers:
     runs-on: ${{ matrix.os }}
@@ -80,17 +176,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node_version }}
-
       - name: Compiler info
         run: clang --version
-
       - run: npm install --ignore-scripts
       - run: npm run debug:build
-
       - name: Run tests under sanitizers (Linux)
         if: startsWith(matrix.os, 'ubuntu')
-        run: LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node xxhash-addon.test.js
-
+        run: LD_PRELOAD=$(clang -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan node --expose-gc xxhash-addon.test.js
       - name: Run tests under sanitizers (macOS)
         if: startsWith(matrix.os, 'macos')
-        run: DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node xxhash-addon.test.js
+        run: DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) node --expose-gc xxhash-addon.test.js

@@ -1,5 +1,5 @@
 'use strict';
-const { XXHash128, XXHash3, XXHash64 } = require('./xxhash-addon');
+const { XXHash32, XXHash64, XXHash3, XXHash128 } = require('./xxhash-addon');
 const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 const os = require('os');
@@ -9,21 +9,19 @@ const fs = require('fs');
 if (process.env.DEBUG === '1') {
   console.error(
     'ERROR: DEBUG=1 — addon may be built with sanitizers (2-5x slower).\n' +
-    'Rebuild without sanitizers first: npm install'
+    'Rebuild without sanitizers first: npm run ci:build'
   );
   process.exit(1);
 }
 
 // ── Configuration ──
 const SIZES = [1024, 4096, 16384, 65536, 262144, 1048576, 16777216];
-const TARGET_MS = 1000;     // target ~1 s per measured run
+const TARGET_MS = 1000;
 const WARMUP = 2;
 const RUNS = 5;
 const HEADLINE_CHUNK = 65536;
-const SEED = Buffer.alloc(8, 0);
 const HAS_CRYPTO_HASH = typeof crypto.hash === 'function';
 
-// ── Pre-allocate and fill buffers ──
 const buffers = new Map();
 for (const size of SIZES) {
   const buf = Buffer.alloc(size);
@@ -31,7 +29,6 @@ for (const size of SIZES) {
   buffers.set(size, buf);
 }
 
-// ── Utilities ──
 function median(arr) {
   const sorted = [...arr].sort((a, b) => a - b);
   const mid = sorted.length >> 1;
@@ -46,7 +43,6 @@ function sizeLabel(bytes) {
 
 function round3(n) { return Math.round(n * 1000) / 1000; }
 
-// ── Calibrate: find iteration count targeting ~TARGET_MS ──
 function calibrate(fn) {
   let n = 1;
   for (;;) {
@@ -59,8 +55,6 @@ function calibrate(fn) {
   }
 }
 
-// ── Measure one benchmark ──
-// fn(n) runs n iterations; bytesPerIter = bytes processed per iteration.
 function measure(label, fn, bytesPerIter) {
   process.stdout.write(`${label} ...`);
   const n = calibrate(fn);
@@ -82,19 +76,35 @@ function measure(label, fn, bytesPerIter) {
 
   return {
     median_gbps: toGbps(med),
-    min_gbps: toGbps(Math.max(...times)),   // slowest run = lowest throughput
-    max_gbps: toGbps(Math.min(...times)),   // fastest run = highest throughput
+    min_gbps: toGbps(Math.max(...times)),
+    max_gbps: toGbps(Math.min(...times)),
   };
 }
 
-// ── Hasher definitions ──
-const XXHASHERS = [['XXH64', XXHash64], ['XXH3', XXHash3], ['XXH128', XXHash128]];
-const CRYPTO_ALGOS = [['MD5', 'md5'], ['SHA1', 'sha1']];
-const ALL_NAMES = ['XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+function measureNs(label, fn) {
+  process.stdout.write(`${label} ...`);
+  const n = calibrate(fn);
+  for (let i = 0; i < WARMUP; i++) fn(n);
+  const times = [];
+  for (let i = 0; i < RUNS; i++) {
+    const t0 = performance.now();
+    fn(n);
+    times.push(performance.now() - t0);
+  }
+  const medNs = round3((median(times) * 1e6) / n);
+  process.stdout.write(` ${medNs.toFixed(1)} ns/op\n`);
+  return { median_ns: medNs };
+}
 
-// ═══════════════════════════════════════════
-// Part 1: Streaming throughput sweep
-// ═══════════════════════════════════════════
+const XXHASHERS = [
+  ['XXH32', XXHash32],
+  ['XXH64', XXHash64],
+  ['XXH3', XXHash3],
+  ['XXH128', XXHash128],
+];
+const CRYPTO_ALGOS = [['MD5', 'md5'], ['SHA1', 'sha1']];
+const ALL_NAMES = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'MD5', 'SHA1'];
+
 function streamingSweep() {
   console.log('\n── Streaming throughput ──');
   const results = [];
@@ -104,7 +114,7 @@ function streamingSweep() {
     console.log(`\n${sizeLabel(size)}:`);
 
     for (const [name, Cls] of XXHASHERS) {
-      const h = new Cls(SEED);
+      const h = new Cls();
       const r = measure(`  ${name}`, (n) => {
         h.reset();
         for (let i = 0; i < n; i++) h.update(buf);
@@ -126,9 +136,6 @@ function streamingSweep() {
   return results;
 }
 
-// ═══════════════════════════════════════════
-// Part 2: One-shot throughput sweep
-// ═══════════════════════════════════════════
 function oneshotSweep() {
   console.log('\n── One-shot throughput ──');
   const results = [];
@@ -164,7 +171,24 @@ function oneshotSweep() {
   return results;
 }
 
-// ── Collect metadata ──
+function latencySweep() {
+  console.log('\n── Small-key latency (32 B) ──');
+  const b32 = Buffer.alloc(32, 0x41);
+  const s32 = 'a'.repeat(32);
+  const out8 = new Uint8Array(8);
+  const h3 = new XXHash3();
+  const seeded = XXHash3.withSeed(42n);
+  return [
+    { name: 'XXHash3.hash(32B)', ...measureNs('  XXHash3.hash(32B)', (n) => { for (let i = 0; i < n; i++) XXHash3.hash(b32); }) },
+    { name: 'XXHash3.hashInt(32B)', ...measureNs('  XXHash3.hashInt(32B)', (n) => { for (let i = 0; i < n; i++) XXHash3.hashInt(b32); }) },
+    { name: 'XXHash3.hashHex(32B)', ...measureNs('  XXHash3.hashHex(32B)', (n) => { for (let i = 0; i < n; i++) XXHash3.hashHex(b32); }) },
+    { name: 'XXHash3.hashInto(32B)', ...measureNs('  XXHash3.hashInto(32B)', (n) => { for (let i = 0; i < n; i++) XXHash3.hashInto(b32, out8); }) },
+    { name: 'XXHash3.hashInt(str32)', ...measureNs('  XXHash3.hashInt(str32)', (n) => { for (let i = 0; i < n; i++) XXHash3.hashInt(s32); }) },
+    { name: 'XXHash3.withSeed(42n).hashInt(32B)', ...measureNs('  XXHash3.withSeed(42n).hashInt(32B)', (n) => { for (let i = 0; i < n; i++) seeded.hashInt(b32); }) },
+    { name: 'hasher.update(32B)', ...measureNs('  hasher.update(32B)', (n) => { for (let i = 0; i < n; i++) h3.update(b32); }) },
+  ];
+}
+
 function collectMetadata() {
   const cpus = os.cpus();
   return {
@@ -188,7 +212,6 @@ function collectMetadata() {
   };
 }
 
-// ── Print summary table ──
 function printSweepTable(title, results) {
   console.log(`\n${title}`);
   const nameW = 8;
@@ -208,7 +231,6 @@ function printSweepTable(title, results) {
   }
 }
 
-// ── Main ──
 function main() {
   const metadata = collectMetadata();
 
@@ -219,15 +241,14 @@ function main() {
 
   const streaming = streamingSweep();
   const oneshot = oneshotSweep();
+  const latency = latencySweep();
 
-  // Extract headline from streaming at HEADLINE_CHUNK size
   const headline = streaming
     .filter(r => r.size_bytes === HEADLINE_CHUNK)
     .map(({ name, median_gbps, min_gbps, max_gbps }) => ({
       name, chunk_bytes: HEADLINE_CHUNK, median_gbps, min_gbps, max_gbps,
     }));
 
-  // ── Summary tables ──
   printSweepTable('=== Streaming Throughput (GB/s) ===', streaming);
   printSweepTable('=== One-shot Throughput (GB/s) ===', oneshot);
 
@@ -236,8 +257,7 @@ function main() {
     console.log(`  ${r.name.padEnd(8)} ${r.median_gbps.toFixed(2)}`);
   }
 
-  // ── JSON output ──
-  const output = { metadata, streaming, oneshot, headline };
+  const output = { metadata, streaming, oneshot, latency, headline };
   const jsonStr = JSON.stringify(output, null, 2);
 
   if (process.env.BENCHMARK_OUTPUT) {
