@@ -40,22 +40,26 @@ static inline bool finalize_binary_ptr(napi_env env, void *raw, size_t byte_len,
 
 ADDON_NOINLINE bool addon_extract_binary_slow(napi_env env, napi_value val,
                                               const uint8_t **out_ptr, size_t *out_len) {
+  bool ok = false;
   napi_typedarray_type ta_type;
   size_t len = 0;
   void *raw = NULL;
 
-  if (napi_get_typedarray_info(env, val, &ta_type, &len, &raw, NULL, NULL) == napi_ok) {
+  if (napi_is_typedarray(env, val, &ok) == napi_ok && ok &&
+      napi_get_typedarray_info(env, val, &ta_type, &len, &raw, NULL, NULL) == napi_ok) {
     size_t elem = typedarray_elem_size(ta_type);
     if (elem > 0u) {
       return finalize_binary_ptr(env, raw, len * elem, out_ptr, out_len);
     }
   }
 
-  if (napi_get_dataview_info(env, val, &len, &raw, NULL, NULL) == napi_ok) {
+  if (napi_is_dataview(env, val, &ok) == napi_ok && ok &&
+      napi_get_dataview_info(env, val, &len, &raw, NULL, NULL) == napi_ok) {
     return finalize_binary_ptr(env, raw, len, out_ptr, out_len);
   }
 
-  if (napi_get_arraybuffer_info(env, val, &raw, &len) == napi_ok) {
+  if (napi_is_arraybuffer(env, val, &ok) == napi_ok && ok &&
+      napi_get_arraybuffer_info(env, val, &raw, &len) == napi_ok) {
     return finalize_binary_ptr(env, raw, len, out_ptr, out_len);
   }
 

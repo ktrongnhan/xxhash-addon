@@ -15,22 +15,24 @@ bool addon_extract_binary_slow(napi_env env, napi_value val,
 
 static inline bool addon_extract_binary(napi_env env, napi_value val,
                                         const uint8_t **out_ptr, size_t *out_len) {
-  void *raw = NULL;
-  size_t len = 0;
-  napi_status st = napi_get_buffer_info(env, val, &raw, &len);
-  if (ADDON_LIKELY(st == napi_ok)) {
-    if (len == 0u) {
-      *out_ptr = (const uint8_t *)"";
-      *out_len = 0u;
-      return true;
+  bool is_buf = false;
+  if (ADDON_LIKELY(napi_is_buffer(env, val, &is_buf) == napi_ok && is_buf)) {
+    void *raw = NULL;
+    size_t len = 0;
+    if (ADDON_LIKELY(napi_get_buffer_info(env, val, &raw, &len) == napi_ok)) {
+      if (len == 0u) {
+        *out_ptr = (const uint8_t *)"";
+        *out_len = 0u;
+        return true;
+      }
+      if (ADDON_LIKELY(raw != NULL)) {
+        *out_ptr = (const uint8_t *)raw;
+        *out_len = len;
+        return true;
+      }
+      napi_throw_type_error(env, NULL, "Input buffer has null backing store");
+      return false;
     }
-    if (ADDON_LIKELY(raw != NULL)) {
-      *out_ptr = (const uint8_t *)raw;
-      *out_len = len;
-      return true;
-    }
-    napi_throw_type_error(env, NULL, "Input buffer has null backing store");
-    return false;
   }
   return addon_extract_binary_slow(env, val, out_ptr, out_len);
 }
@@ -42,9 +44,11 @@ bool addon_extract_secret(napi_env env, napi_value val,
 /* Extracts internal fixed-offset-0 output Buffer of at least `width` bytes. */
 static inline bool addon_extract_out_buf(napi_env env, napi_value out_val,
                                          size_t width, uint8_t **out_ptr) {
+  bool is_buf = false;
   void *raw = NULL;
   size_t byte_len = 0;
-  if (ADDON_LIKELY(napi_get_buffer_info(env, out_val, &raw, &byte_len) == napi_ok &&
+  if (ADDON_LIKELY(napi_is_buffer(env, out_val, &is_buf) == napi_ok && is_buf &&
+                   napi_get_buffer_info(env, out_val, &raw, &byte_len) == napi_ok &&
                    raw != NULL && byte_len >= width)) {
     *out_ptr = (uint8_t *)raw;
     return true;
@@ -61,11 +65,13 @@ bool addon_extract_long_string(napi_env env, napi_value str_val,
 static inline bool addon_extract_slice(napi_env env, napi_value buf_val,
                                        napi_value len_val,
                                        const uint8_t **out_ptr, size_t *out_len) {
+  bool is_buf = false;
   void *raw = NULL;
   size_t cap = 0;
   uint32_t byte_len = 0;
 
-  if (ADDON_UNLIKELY(napi_get_buffer_info(env, buf_val, &raw, &cap) != napi_ok ||
+  if (ADDON_UNLIKELY(napi_is_buffer(env, buf_val, &is_buf) != napi_ok || !is_buf ||
+                     napi_get_buffer_info(env, buf_val, &raw, &cap) != napi_ok ||
                      napi_get_value_uint32(env, len_val, &byte_len) != napi_ok)) {
     napi_throw_type_error(env, NULL, "Invalid scratch buffer or byte length");
     return false;
@@ -91,10 +97,12 @@ static inline bool addon_extract_slice(napi_env env, napi_value buf_val,
 /* Extracts a validated private ArrayBuffer backing a streaming state struct. */
 static inline bool addon_extract_state_ab(napi_env env, napi_value val,
                                           size_t min_size, void **out_ptr) {
+  bool is_ab = false;
   void *raw = NULL;
   size_t len = 0;
-  napi_status st = napi_get_arraybuffer_info(env, val, &raw, &len);
-  if (ADDON_UNLIKELY(st != napi_ok || raw == NULL || len < min_size)) {
+  if (ADDON_UNLIKELY(napi_is_arraybuffer(env, val, &is_ab) != napi_ok || !is_ab ||
+                     napi_get_arraybuffer_info(env, val, &raw, &len) != napi_ok ||
+                     raw == NULL || len < min_size)) {
     napi_throw_type_error(env, NULL, "Invalid internal hasher state");
     return false;
   }
