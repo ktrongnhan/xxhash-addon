@@ -3,25 +3,11 @@
 
 #include "xxh_core.h"
 
-typedef struct {
-  napi_ref str_scratch_ref;
-  const uint8_t *str_scratch_ptr;
-  size_t str_scratch_cap;
-  napi_ref sab_ctor_ref;
-  napi_ref u8_ctor_ref;
-  bool sab_checked;
-} NapiEnvState;
-
-NapiEnvState *addon_env_state_init(napi_env env);
-NapiEnvState *addon_env_state_get(napi_env env);
-
-/* Sets the module-private scratch Buffer used for medium UTF-8 strings. */
-napi_value addon_set_str_scratch(napi_env env, napi_callback_info info);
-
 /*
  * Fast-path binary input extraction:
  *   1. Single-call napi_get_buffer_info (Buffer / TypedArray / DataView on Node)
- *   2. Slow-path fallback for TypedArray, DataView, ArrayBuffer, SharedArrayBuffer
+ *   2. Slow-path fallback for TypedArray, DataView, ArrayBuffer
+ * (SharedArrayBuffer is normalized to a Uint8Array in JS before entering native code.)
  * Guarantees *out_ptr != NULL even when *out_len == 0.
  */
 bool addon_extract_binary_slow(napi_env env, napi_value val,
@@ -33,9 +19,18 @@ static inline bool addon_extract_binary(napi_env env, napi_value val,
   size_t len = 0;
   napi_status st = napi_get_buffer_info(env, val, &raw, &len);
   if (ADDON_LIKELY(st == napi_ok)) {
-    *out_ptr = (len == 0u || raw == NULL) ? (const uint8_t *)"" : (const uint8_t *)raw;
-    *out_len = len;
-    return true;
+    if (len == 0u) {
+      *out_ptr = (const uint8_t *)"";
+      *out_len = 0u;
+      return true;
+    }
+    if (ADDON_LIKELY(raw != NULL)) {
+      *out_ptr = (const uint8_t *)raw;
+      *out_len = len;
+      return true;
+    }
+    napi_throw_type_error(env, NULL, "Input buffer has null backing store");
+    return false;
   }
   return addon_extract_binary_slow(env, val, out_ptr, out_len);
 }
@@ -44,18 +39,54 @@ static inline bool addon_extract_binary(napi_env env, napi_value val,
 bool addon_extract_secret(napi_env env, napi_value val,
                           const uint8_t **out_ptr, size_t *out_len);
 
-/* Extracts writable Uint8Array / Buffer slice of at least `width` bytes at `offset`. */
-bool addon_extract_writable_u8(napi_env env, napi_value out_val,
-                               napi_value offset_val, bool has_offset,
-                               size_t width, uint8_t **out_ptr);
+/* Extracts internal fixed-offset-0 output Buffer of at least `width` bytes. */
+static inline bool addon_extract_out_buf(napi_env env, napi_value out_val,
+                                         size_t width, uint8_t **out_ptr) {
+  void *raw = NULL;
+  size_t byte_len = 0;
+  if (ADDON_LIKELY(napi_get_buffer_info(env, out_val, &raw, &byte_len) == napi_ok &&
+                   raw != NULL && byte_len >= width)) {
+    *out_ptr = (uint8_t *)raw;
+    return true;
+  }
+  napi_throw_type_error(env, NULL, "Internal output buffer is invalid or too small");
+  return false;
+}
 
 /* Extracts a long JS string directly into a newly malloc'd UTF-8 buffer (caller frees). */
 bool addon_extract_long_string(napi_env env, napi_value str_val,
                                uint8_t **out_heap, size_t *out_len);
 
-/* Validates and returns pointer to module-private scratch prefix of length `byte_len`. */
-bool addon_extract_scratch(napi_env env, napi_value len_val,
-                           const uint8_t **out_ptr, size_t *out_len);
+/* Validates and returns pointer to prefix `[0, byte_len)` of a JS scratch Buffer. */
+static inline bool addon_extract_slice(napi_env env, napi_value buf_val,
+                                       napi_value len_val,
+                                       const uint8_t **out_ptr, size_t *out_len) {
+  void *raw = NULL;
+  size_t cap = 0;
+  uint32_t byte_len = 0;
+
+  if (ADDON_UNLIKELY(napi_get_buffer_info(env, buf_val, &raw, &cap) != napi_ok ||
+                     napi_get_value_uint32(env, len_val, &byte_len) != napi_ok)) {
+    napi_throw_type_error(env, NULL, "Invalid scratch buffer or byte length");
+    return false;
+  }
+  if (ADDON_UNLIKELY((size_t)byte_len > cap)) {
+    napi_throw_range_error(env, NULL, "Scratch byte length out of bounds");
+    return false;
+  }
+  if (byte_len == 0u) {
+    *out_ptr = (const uint8_t *)"";
+    *out_len = 0u;
+    return true;
+  }
+  if (ADDON_UNLIKELY(raw == NULL)) {
+    napi_throw_type_error(env, NULL, "Scratch buffer has null backing store");
+    return false;
+  }
+  *out_ptr = (const uint8_t *)raw;
+  *out_len = (size_t)byte_len;
+  return true;
+}
 
 /* Extracts a validated private ArrayBuffer backing a streaming state struct. */
 static inline bool addon_extract_state_ab(napi_env env, napi_value val,

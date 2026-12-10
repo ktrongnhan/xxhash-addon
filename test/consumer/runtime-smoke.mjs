@@ -17,12 +17,9 @@ for (const [name, Cls, width] of [
   const buf = Cls.hash(payloadBuf);
   const hex = Cls.hashHex(payload);
   const intVal = Cls.hashInt(payload);
-  const out = new Uint8Array(width);
-  assert.equal(Cls.hashInto(payload, out), out);
 
   assert.equal(buf.length, width);
   assert.equal(buf.toString('hex'), hex);
-  assert.equal(Buffer.from(out).toString('hex'), hex);
   assert.equal(intVal.toString(16).padStart(width * 2, '0'), hex);
 
   // Streaming + clone + reset

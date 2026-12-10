@@ -33,16 +33,14 @@ export interface XXHash<
   update(data: HashInput): this;
   /**
    * Computes the canonical big-endian digest as a `Buffer`.
-   * Backed by Node's internal non-transferable pool; use `digestInto(new Uint8Array(byteLength))`
-   * if you need a transferable `ArrayBuffer`.
+   * Allocated from Node's internal `Buffer.allocUnsafe()` slab pool (non-transferable on Node 22+;
+   * copy via `new Uint8Array(buf)` if you need a standalone transferable `ArrayBuffer`).
    */
   digest(): Buffer;
   /** Computes the digest as an unsigned integer (`number` for XXHash32, `bigint` for 64/128-bit). */
   digestInt(): TInt;
   /** Computes the canonical big-endian digest as a fixed-width lowercase hex string. */
   digestHex(): string;
-  /** Writes the canonical big-endian digest into `out` at `offset` (default `0`) and returns `out`. */
-  digestInto<T extends Uint8Array>(out: T, offset?: number): T;
   /** Resets the hasher back to its initial seed/secret state. Returns `this` for chaining. */
   reset(): this;
   /** Returns an independent deep copy of this hasher at its current streaming state. */
@@ -59,7 +57,6 @@ export interface BoundHashFunction<
   hash(data: HashInput): Buffer;
   hashInt(data: HashInput): TInt;
   hashHex(data: HashInput): string;
-  hashInto<T extends Uint8Array>(data: HashInput, out: T, offset?: number): T;
   hashStream(stream: StreamInput): Promise<Buffer>;
   hashStreamInt(stream: StreamInput): Promise<TInt>;
   hashStreamHex(stream: StreamInput): Promise<string>;
@@ -73,7 +70,6 @@ export class XXHash32 implements XXHash<number, 4> {
   digest(): Buffer;
   digestInt(): number;
   digestHex(): string;
-  digestInto<T extends Uint8Array>(out: T, offset?: number): T;
   reset(): this;
   clone(): this;
 
@@ -81,7 +77,6 @@ export class XXHash32 implements XXHash<number, 4> {
   static hash(data: HashInput): Buffer;
   static hashInt(data: HashInput): number;
   static hashHex(data: HashInput): string;
-  static hashInto<T extends Uint8Array>(data: HashInput, out: T, offset?: number): T;
   static hashStream(stream: StreamInput): Promise<Buffer>;
   static hashStreamInt(stream: StreamInput): Promise<number>;
   static hashStreamHex(stream: StreamInput): Promise<string>;
@@ -96,7 +91,6 @@ export class XXHash64 implements XXHash<bigint, 8> {
   digest(): Buffer;
   digestInt(): bigint;
   digestHex(): string;
-  digestInto<T extends Uint8Array>(out: T, offset?: number): T;
   reset(): this;
   clone(): this;
 
@@ -104,7 +98,6 @@ export class XXHash64 implements XXHash<bigint, 8> {
   static hash(data: HashInput): Buffer;
   static hashInt(data: HashInput): bigint;
   static hashHex(data: HashInput): string;
-  static hashInto<T extends Uint8Array>(data: HashInput, out: T, offset?: number): T;
   static hashStream(stream: StreamInput): Promise<Buffer>;
   static hashStreamInt(stream: StreamInput): Promise<bigint>;
   static hashStreamHex(stream: StreamInput): Promise<string>;
@@ -119,7 +112,6 @@ export class XXHash3 implements XXHash<bigint, 8> {
   digest(): Buffer;
   digestInt(): bigint;
   digestHex(): string;
-  digestInto<T extends Uint8Array>(out: T, offset?: number): T;
   reset(): this;
   clone(): this;
 
@@ -127,7 +119,6 @@ export class XXHash3 implements XXHash<bigint, 8> {
   static hash(data: HashInput): Buffer;
   static hashInt(data: HashInput): bigint;
   static hashHex(data: HashInput): string;
-  static hashInto<T extends Uint8Array>(data: HashInput, out: T, offset?: number): T;
   static hashStream(stream: StreamInput): Promise<Buffer>;
   static hashStreamInt(stream: StreamInput): Promise<bigint>;
   static hashStreamHex(stream: StreamInput): Promise<string>;
@@ -144,7 +135,6 @@ export class XXHash128 implements XXHash<bigint, 16> {
   digest(): Buffer;
   digestInt(): bigint;
   digestHex(): string;
-  digestInto<T extends Uint8Array>(out: T, offset?: number): T;
   reset(): this;
   clone(): this;
 
@@ -152,7 +142,6 @@ export class XXHash128 implements XXHash<bigint, 16> {
   static hash(data: HashInput): Buffer;
   static hashInt(data: HashInput): bigint;
   static hashHex(data: HashInput): string;
-  static hashInto<T extends Uint8Array>(data: HashInput, out: T, offset?: number): T;
   static hashStream(stream: StreamInput): Promise<Buffer>;
   static hashStreamInt(stream: StreamInput): Promise<bigint>;
   static hashStreamHex(stream: StreamInput): Promise<string>;

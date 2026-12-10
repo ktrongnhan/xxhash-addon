@@ -25,10 +25,6 @@ const i64: bigint = XXHash64.hashInt(input);
 const i3: bigint = XXHash3.hashInt(input);
 const i128: bigint = XXHash128.hashInt(input);
 
-const out8 = new Uint8Array(8);
-const written: Uint8Array = XXHash3.hashInto(input, out8, 0);
-if (written !== out8) throw new Error('hashInto must return out');
-
 const bound3: BoundHashFunction<XXHash3, bigint, 8> = XXHash3.withSeed(42n);
 const b3Hex: string = bound3.hashHex(input);
 

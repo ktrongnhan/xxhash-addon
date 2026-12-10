@@ -44,9 +44,6 @@ void addon_init_x86_dispatch(void) {}
 
 static napi_value addon_init(napi_env env, napi_value exports) {
   addon_init_x86_dispatch();
-  if (addon_env_state_init(env) == NULL) {
-    return NULL;
-  }
   if (!addon_register_algo_ops(env, exports)) {
     napi_throw_error(env, NULL, "Failed to register xxhash-addon native operations");
     return NULL;

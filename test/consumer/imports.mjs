@@ -20,10 +20,7 @@ assert.equal(XXHash128.byteLength, 16);
 assert.equal(XXHash3.hashHex(''), '2d06800538d394c2');
 assert.equal(XXHash3.hashInt(''), 0x2d06800538d394c2n);
 assert.equal(XXHash3.hashHex('hello'), XXHash3.hash(Buffer.from('hello')).toString('hex'));
-
-const out = new Uint8Array(16);
-assert.equal(XXHash128.hashInto('hello', out), out);
-assert.equal(Buffer.from(out).toString('hex'), XXHash128.hashHex('hello'));
+assert.equal(XXHash128.hash('hello').toString('hex'), XXHash128.hashHex('hello'));
 
 const seeded = XXHash3.withSeed(42n);
 assert.equal(seeded.hashHex('hello'), seeded.createHasher().update('hello').digestHex());

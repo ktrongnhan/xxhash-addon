@@ -10,27 +10,81 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - macos-15-intel
-          - windows-latest
-        node_version:
-          - 20
-          - 22
-          - 24
         include:
+          # Linux x64 (GCC source-compile fallback)
+          - os: ubuntu-latest
+            node_version: 18
+            label: GCC
+          - os: ubuntu-latest
+            node_version: 20
+            label: GCC
+          - os: ubuntu-latest
+            node_version: 22
+            label: GCC
+          - os: ubuntu-latest
+            node_version: 24
+            label: GCC
           - os: ubuntu-latest
             node_version: 26
+            label: GCC
+          # macOS arm64 (Apple Clang)
+          - os: macos-latest
+            node_version: 18
+            label: Clang
+          - os: macos-latest
+            node_version: 20
+            label: Clang
+          - os: macos-latest
+            node_version: 22
+            label: Clang
+          - os: macos-latest
+            node_version: 24
+            label: Clang
           - os: macos-latest
             node_version: 26
+            label: Clang
+          # macOS x64 (Apple Clang)
+          - os: macos-15-intel
+            node_version: 18
+            label: Clang
+          - os: macos-15-intel
+            node_version: 20
+            label: Clang
+          - os: macos-15-intel
+            node_version: 22
+            label: Clang
+          - os: macos-15-intel
+            node_version: 24
+            label: Clang
+          - os: macos-15-intel
+            node_version: 26
+            label: Clang
+          # Windows x64 MSVC fallback (Node 18/20/22 on VS 2022; Node 24/26 on VS 2026)
+          - os: windows-2022
+            node_version: 18
+            label: MSVC
+          - os: windows-2022
+            node_version: 20
+            label: MSVC
+          - os: windows-2022
+            node_version: 22
+            label: MSVC
           - os: windows-latest
             node_version: 24
+            label: MSVC
+          - os: windows-latest
+            node_version: 26
+            label: MSVC
+          # Windows x64 ClangCL (release prebuild compiler)
+          - os: windows-latest
+            node_version: 24
+            label: ClangCL
             use_clang_cl: '1'
           - os: windows-latest
             node_version: 26
+            label: ClangCL
             use_clang_cl: '1'
-    name: Node ${{ matrix.node_version }} on ${{ matrix.os }}${{ matrix.use_clang_cl == '1' && ' (ClangCL)' || '' }}
+    name: Node ${{ matrix.node_version }} on ${{ matrix.os }} (${{ matrix.label }})
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +93,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node_version }}
+      - name: Ensure ClangCL toolset (Windows ClangCL)
+        if: matrix.use_clang_cl == '1'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
       - name: Build native addon
         run: npm install --ignore-scripts && npm run ci:build
         env:
@@ -85,14 +151,16 @@ jobs:
           - runner: ubuntu-24.04-arm
             image: quay.io/pypa/manylinux_2_28_aarch64
             node_arch: arm64
-    name: manylinux_2_28 (${{ matrix.node_arch }})
+    name: manylinux_2_28 Clang (${{ matrix.node_arch }})
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Build, test, and audit inside manylinux_2_28
+      - name: Build, test, and audit inside manylinux_2_28 (Clang + LLD)
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+            dnf install -y clang lld
+            clang --version
             NODE_VER="v24.13.1"
             TARBALL="node-${NODE_VER}-linux-${{ matrix.node_arch }}.tar.xz"
             curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${TARBALL}"
@@ -101,7 +169,7 @@ jobs:
             tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
             rm -f "${TARBALL}" SHASUMS256.txt
             npm ci --ignore-scripts
-            npm run ci:build
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
             npm test
             node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
           '
@@ -116,17 +184,18 @@ jobs:
             arch: x64
           - runner: ubuntu-24.04-arm
             arch: arm64
-    name: Alpine musl (${{ matrix.arch }})
+    name: Alpine musl Clang (${{ matrix.arch }})
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Build, test, and audit inside Alpine
+      - name: Build, test, and audit inside Alpine (Clang + LLD)
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c '
-            apk add --no-cache python3 make g++ binutils
+            apk add --no-cache python3 make clang lld musl-dev gcc binutils
+            clang --version
             npm ci --ignore-scripts
-            npm run ci:build
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
             npm test
             node scripts/audit-binary.js build/Release/addon.node --musl
           '

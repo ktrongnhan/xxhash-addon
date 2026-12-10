@@ -2,6 +2,7 @@
   "variables": {
     "is_debug%": "<!(node -e \"process.stdout.write(process.env.DEBUG === '1' ? 'yes' : 'no')\")",
     "use_clang_cl%": "<!(node -e \"process.stdout.write(process.env.USE_CLANG_CL === '1' ? 'yes' : 'no')\")",
+    "use_lld%": "<!(node -e \"process.stdout.write(process.env.USE_LLD === '1' ? 'yes' : 'no')\")",
     "macos_target%": "<!(node -e \"process.stdout.write(process.env.MACOSX_DEPLOYMENT_TARGET || (process.arch === 'arm64' ? '11.0' : '10.15'))\")"
   },
   "targets": [
@@ -30,6 +31,14 @@
             ],
             "defines": [
               "XXHASH_DISPATCH=1"
+            ]
+          }
+        ],
+        [
+          "OS=='linux' and use_lld=='yes'",
+          {
+            "ldflags": [
+              "-fuse-ld=lld"
             ]
           }
         ],
@@ -172,7 +181,6 @@
                       "WholeProgramOptimization": "false",
                       "AdditionalOptions": [
                         "/clang:-O3",
-                        "/clang:-std=c99",
                         "/Brepro"
                       ],
                       "AdditionalOptions!": [

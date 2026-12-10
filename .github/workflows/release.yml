@@ -114,9 +114,11 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Build, test, and audit in manylinux_2_28 container
+      - name: Build, test, and audit in manylinux_2_28 container (Clang + LLD)
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+            dnf install -y clang lld
+            clang --version
             NODE_VER="v24.13.1"
             TARBALL="node-${NODE_VER}-linux-${{ matrix.arch }}.tar.xz"
             curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${TARBALL}"
@@ -125,7 +127,7 @@ jobs:
             tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
             rm -f "${TARBALL}" SHASUMS256.txt
             npm ci --ignore-scripts
-            npm run ci:build
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
             npm test
             node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
             mkdir -p "prebuilds/linux-${{ matrix.arch }}"
@@ -184,6 +186,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Ensure ClangCL toolset (Windows)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
 
       - name: Build addon
         run: npm ci --ignore-scripts && npm run ci:build
@@ -251,12 +266,13 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Build, test, and audit in Alpine container
+      - name: Build, test, and audit in Alpine container (Clang + LLD)
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
-            apk add --no-cache python3 make g++ binutils
+            apk add --no-cache python3 make clang lld musl-dev gcc binutils
+            clang --version
             npm ci --ignore-scripts
-            npm run ci:build
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
             npm test
             node scripts/audit-binary.js build/Release/addon.node --musl
             mkdir -p prebuilds/linux-${{ matrix.arch }}

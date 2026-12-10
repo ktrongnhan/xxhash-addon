@@ -404,16 +404,13 @@ function checkDigestFormats(label, Cls, width, input) {
   const buf = Cls.hash(input);
   const intVal = Cls.hashInt(input);
   const hexVal = Cls.hashHex(input);
-  const out = new Uint8Array(width);
-  const ret = Cls.hashInto(input, out);
 
-  assert.strictEqual(ret, out, `${label}: hashInto must return out`);
+  assert.strictEqual(Cls.hashInto, undefined, `${label}: hashInto must not be exposed`);
   assert.ok(Buffer.isBuffer(buf), `${label}: hash returns Buffer`);
   assert.strictEqual(buf.length, width, `${label}: hash length`);
   assert.strictEqual(hexVal.length, width * 2, `${label}: hashHex length`);
   assert.strictEqual(hexVal, hexVal.toLowerCase(), `${label}: hashHex lowercase`);
   assert.strictEqual(buf.toString('hex'), hexVal, `${label}: hash vs hashHex`);
-  assert.strictEqual(Buffer.from(out).toString('hex'), hexVal, `${label}: hashInto vs hashHex`);
   assert.strictEqual(
     intVal.toString(16).padStart(width * 2, '0'),
     hexVal,
@@ -439,20 +436,13 @@ for (const { name, Cls, width } of ALL_ALGOS) {
   const inst = Cls.createHasher();
   assert.strictEqual(inst.byteLength, width, `${name} instance.byteLength`);
   assert.ok(inst instanceof Cls, `${name}.createHasher instanceof`);
+  assert.strictEqual(inst.digestInto, undefined, `${name} instance.digestInto must not be exposed`);
 
   for (const len of boundaryLengths) {
     const slice = bigBuf.subarray(0, len);
     const expectedHex = checkDigestFormats(`${name}[${len}]`, Cls, width, slice);
 
-    // Offset hashInto
-    const padded = new Uint8Array(width + 10);
-    padded.fill(0xee);
-    assert.strictEqual(Cls.hashInto(slice, padded, 5), padded);
-    assert.strictEqual(Buffer.from(padded.subarray(5, 5 + width)).toString('hex'), expectedHex);
-    assert.strictEqual(padded[4], 0xee);
-    assert.strictEqual(padded[5 + width], 0xee);
-
-    // Streaming equivalence (split in 2 and 3 chunks)
+    // Streaming equivalence (split in 2 chunks)
     const h = new Cls();
     const mid = len >> 1;
     assert.strictEqual(h.update(slice.subarray(0, mid)), h, 'update chainable');
@@ -460,22 +450,9 @@ for (const { name, Cls, width } of ALL_ALGOS) {
     assert.strictEqual(h.digest().toString('hex'), expectedHex);
     assert.strictEqual(h.digestHex(), expectedHex);
     assert.strictEqual(h.digestInt().toString(16).padStart(width * 2, '0'), expectedHex);
-    const dOut = new Uint8Array(width + 4);
-    assert.strictEqual(h.digestInto(dOut, 2), dOut);
-    assert.strictEqual(Buffer.from(dOut.subarray(2, 2 + width)).toString('hex'), expectedHex);
     // Repeated digest must not mutate state
     assert.strictEqual(h.digestHex(), expectedHex);
   }
-}
-
-console.log('v2.2 - hashInto(buf, buf) in-place overlap safety');
-for (const { Cls, width } of ALL_ALGOS) {
-  const original = Buffer.alloc(64);
-  for (let i = 0; i < original.length; i++) original[i] = (i * 19 + 5) & 0xff;
-  const expected = Cls.hashHex(original);
-  const copy = Buffer.from(original);
-  assert.strictEqual(Cls.hashInto(copy, copy, 0), copy);
-  assert.strictEqual(copy.subarray(0, width).toString('hex'), expected);
 }
 
 console.log('v2.2 - all binary input types and non-zero byteOffset');
@@ -551,9 +528,6 @@ console.log('v2.2 - 3-tier UTF-8 strings (short, medium scratch, long > 65536, m
         expected,
         `${name} hashInt(str len=${str.length})`
       );
-      const out = new Uint8Array(width);
-      Cls.hashInto(str, out);
-      assert.strictEqual(Buffer.from(out).toString('hex'), expected);
       assert.strictEqual(new Cls().update(str).digestHex(), expected, `${name} stream(str len=${str.length})`);
     }
   }
@@ -619,9 +593,7 @@ console.log('v2.2 - seeds, secrets, withSeed, withSecret, withSecretAndSeed, and
       assert.strictEqual(ws.hashHex(inp), expected);
       assert.strictEqual(ws.hash(inp).toString('hex'), expected);
       assert.strictEqual(ws.hashInt(inp).toString(16).padStart(Cls.byteLength * 2, '0'), expected);
-      const out = new Uint8Array(Cls.byteLength);
-      ws.hashInto(inp, out);
-      assert.strictEqual(Buffer.from(out).toString('hex'), expected);
+      assert.strictEqual(ws.hashInto, undefined);
       assert.strictEqual(ws.createHasher().update(inp).digestHex(), expected);
     }
 
@@ -726,22 +698,25 @@ console.log('v2.2 - security hardening (#private, Buffer transfer, detached buff
     assert.deepStrictEqual(Object.getOwnPropertyNames(h), []);
   }
 
-  // Option 1A transfer safety: Buffer.allocUnsafe pool cannot be transferred (no UAF!),
-  // while hashInto(input, new Uint8Array(width)) produces a transferable ArrayBuffer.
+  // Buffer transfer safety: on Node 22+, Buffer.allocUnsafe's pool cannot be transferred,
+  // and copying via new Uint8Array(digest) yields an independent transferable ArrayBuffer on all Node versions.
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
   if (typeof structuredClone === 'function') {
     const pooled1 = XXHash3.hash('hello');
-    assert.throws(
-      () => structuredClone(pooled1.buffer, { transfer: [pooled1.buffer] }),
-      (err) => err && (err.name === 'DataCloneError' || /transfer/i.test(err.message))
-    );
     const pooled2 = new XXHash3().update('hello').digest();
-    assert.throws(
-      () => structuredClone(pooled2.buffer, { transfer: [pooled2.buffer] }),
-      (err) => err && (err.name === 'DataCloneError' || /transfer/i.test(err.message))
-    );
+    if (nodeMajor >= 22) {
+      assert.throws(
+        () => structuredClone(pooled1.buffer, { transfer: [pooled1.buffer] }),
+        (err) => err && (err.name === 'DataCloneError' || /transfer/i.test(err.message))
+      );
+      assert.throws(
+        () => structuredClone(pooled2.buffer, { transfer: [pooled2.buffer] }),
+        (err) => err && (err.name === 'DataCloneError' || /transfer/i.test(err.message))
+      );
+    }
 
-    const transferable = XXHash3.hashInto('hello', new Uint8Array(8));
-    const expectedHex = Buffer.from(transferable).toString('hex');
+    const transferable = new Uint8Array(pooled1);
+    const expectedHex = pooled1.toString('hex');
     const clonedBuf = structuredClone(transferable.buffer, { transfer: [transferable.buffer] });
     assert.strictEqual(transferable.byteLength, 0); // detached after transfer
     assert.strictEqual(Buffer.from(clonedBuf).toString('hex'), expectedHex);
@@ -754,12 +729,17 @@ console.log('v2.2 - security hardening (#private, Buffer transfer, detached buff
     assert.strictEqual(XXHash3.hashHex(ab), XXHash3.hashHex(Buffer.alloc(0)));
     assert.strictEqual(XXHash3.hashHex(u8), XXHash3.hashHex(Buffer.alloc(0)));
     assert.strictEqual(new XXHash3().update(u8).digestHex(), XXHash3.hashHex(Buffer.alloc(0)));
-    // Detached Uint8Array as output throws RangeError
-    assert.throws(() => XXHash3.hashInto('hello', u8), RangeError);
   }
 
-  // Invalid inputs & seeds & secrets & offsets
-  for (const bad of [null, undefined, 123, {}, [], true, Symbol('x')]) {
+  // Invalid inputs & seeds & secrets (including revoked/trapped Proxies)
+  const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const trappedProxy = new Proxy({}, {
+    getPrototypeOf() {
+      throw new Error('should-not-invoke-getPrototypeOf');
+    }
+  });
+  for (const bad of [null, undefined, 123, {}, [], true, Symbol('x'), revokedProxy, trappedProxy]) {
     assert.throws(() => XXHash3.hash(bad), TypeError);
     assert.throws(() => XXHash3.hashInt(bad), TypeError);
     assert.throws(() => XXHash3.hashHex(bad), TypeError);
@@ -787,20 +767,23 @@ console.log('v2.2 - security hardening (#private, Buffer transfer, detached buff
   assert.throws(() => XXHash3.withSecret('not-binary'), TypeError);
   assert.throws(() => XXHash128.withSecretAndSeed(Buffer.alloc(100), 1n), RangeError);
 
-  // Bad hashInto / digestInto outputs and offsets
-  const u8 = new Uint8Array(8);
-  assert.throws(() => XXHash3.hashInto('a', new Int32Array(4)), TypeError);
-  assert.throws(() => XXHash3.hashInto('a', new DataView(new ArrayBuffer(16))), TypeError);
-  assert.throws(() => XXHash3.hashInto('a', new ArrayBuffer(16)), TypeError);
-  assert.throws(() => XXHash3.hashInto('a', new Uint8Array(7)), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, 1), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, -1), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, NaN), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, Infinity), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, 1.5), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, Number.MAX_SAFE_INTEGER + 1), RangeError);
-  assert.throws(() => XXHash3.hashInto('a', u8, '0'), TypeError);
-  assert.throws(() => new XXHash3().digestInto(u8, NaN), RangeError);
+  // Module reload (require.cache eviction) scratch isolation
+  {
+    const modPath = require.resolve('./xxhash-addon');
+    const saved = require.cache[modPath];
+    const mediumStr = 'm'.repeat(100);
+    const grownStr = 'g'.repeat(10000);
+    const refMedium = XXHash3.hashHex(Buffer.from(mediumStr));
+    const refGrown = XXHash3.hashHex(Buffer.from(grownStr));
+    assert.strictEqual(XXHash3.hashHex(grownStr), refGrown); // grow original scratch > 4 KB
+    delete require.cache[modPath];
+    const reloaded = require('./xxhash-addon');
+    require.cache[modPath] = saved;
+    assert.strictEqual(XXHash3.hashHex(mediumStr), refMedium);
+    assert.strictEqual(XXHash3.hashHex(grownStr), refGrown);
+    assert.strictEqual(reloaded.XXHash3.hashHex(mediumStr), refMedium);
+    assert.strictEqual(reloaded.XXHash3.hashHex(grownStr), refGrown);
+  }
 }
 
 console.log('v2.2 - cross-realm node:vm inputs');
@@ -917,16 +900,55 @@ async function runAsyncTests() {
   });
   await assert.rejects(() => XXHash3.hashStream(errStream), /stream-boom/);
 
-  // Prematurely destroyed Readable without error
+  // Prematurely destroyed Readable without error (both in-flight and already-closed)
   const closedStream = new PassThrough();
   const pClosed = XXHash3.hashStream(closedStream);
   closedStream.destroy();
   await assert.rejects(() => pClosed, /closed prematurely/i);
 
-  // Invalid chunk inside stream
+  const alreadyDestroyed = new PassThrough();
+  alreadyDestroyed.destroy();
+  await new Promise((r) => alreadyDestroyed.once('close', r));
+  await assert.rejects(() => XXHash3.hashStream(alreadyDestroyed), /closed prematurely/i);
+
+  // Synchronously emitting stream on .on('data')
+  const { EventEmitter } = require('events');
+  const syncStream = new EventEmitter();
+  syncStream.read = () => null;
+  const origSyncOn = syncStream.on.bind(syncStream);
+  syncStream.on = (ev, fn) => {
+    origSyncOn(ev, fn);
+    if (ev === 'data') {
+      syncStream.emit('data', Buffer.from('sync-data'));
+      syncStream.emit('end');
+    }
+    return syncStream;
+  };
+  assert.strictEqual(await XXHash3.hashStreamHex(syncStream), XXHash3.hashHex('sync-data'));
+
+  // Invalid chunk inside stream: destroys stream and avoids unhandled late 'error'
   await assert.rejects(() => XXHash3.hashStream([12345]), TypeError);
   const badObjStream = Readable.from([{ not: 'hashable' }], { objectMode: true });
   await assert.rejects(() => XXHash3.hashStream(badObjStream), TypeError);
+
+  let streamDestroyed = false;
+  let pushedOnce = false;
+  const lateErrStream = new Readable({
+    objectMode: true,
+    read() {
+      if (!pushedOnce) {
+        pushedOnce = true;
+        this.push(12345);
+      }
+    },
+    destroy(err, cb) {
+      streamDestroyed = true;
+      cb(err);
+    }
+  });
+  await assert.rejects(() => XXHash3.hashStream(lateErrStream), TypeError);
+  assert.strictEqual(streamDestroyed, true);
+  await new Promise((r) => setImmediate(r));
 
   console.log('v2.2 - 8-worker worker_threads concurrency stress');
   const addonPath = require.resolve('./xxhash-addon');
