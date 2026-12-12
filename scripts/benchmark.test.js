@@ -280,3 +280,161 @@ test('benchmark-summary gates low-variance regressions while routing noisy regre
   });
 });
 
+test('benchmark-summary generates valid SVG charts and embeds them in README without raw tables', () => {
+  withTempDir((dir) => {
+    const artDir = path.join(dir, 'artifacts');
+    const chartsDir = path.join(dir, 'assets');
+    fs.mkdirSync(artDir);
+
+    const entries = [
+      makeEntry({
+        suite: 'streaming',
+        scenario: 'stream_32mb_64KB',
+        competitor: 'current',
+        algorithm: 'xxh3',
+        contract: 'stream_buffer',
+        bytes: 33554432,
+        median_ns: 1000000,
+        median_gbps: 33.55,
+        p25_ns: 995000,
+        p75_ns: 1005000,
+        iqr_pct: 1.0
+      }),
+      makeEntry({
+        suite: 'streaming',
+        scenario: 'stream_32mb_64KB',
+        competitor: 'baseline',
+        algorithm: 'xxh3',
+        contract: 'stream_buffer',
+        bytes: 33554432,
+        median_ns: 2000000,
+        median_gbps: 16.78,
+        p25_ns: 1990000,
+        p75_ns: 2010000,
+        iqr_pct: 1.0
+      }),
+      makeEntry({
+        suite: 'streaming',
+        scenario: 'stream_32mb_64KB',
+        competitor: 'zlib',
+        algorithm: 'crc32',
+        contract: 'stream_int',
+        bytes: 33554432,
+        median_ns: 6000000,
+        median_gbps: 5.59,
+        p25_ns: 5950000,
+        p75_ns: 6050000,
+        iqr_pct: 1.7
+      }),
+      makeEntry({
+        suite: 'workloads',
+        scenario: 'mixed_keys_buf_int_out',
+        competitor: 'current',
+        algorithm: 'xxh3',
+        contract: 'int',
+        bytes: 46,
+        median_ns: 62.5,
+        p25_ns: 62.0,
+        p75_ns: 63.0,
+        iqr_pct: 1.6
+      }),
+      makeEntry({
+        suite: 'workloads',
+        scenario: 'mixed_keys_buf_int_out',
+        competitor: 'zlib',
+        algorithm: 'crc32',
+        contract: 'int',
+        bytes: 46,
+        median_ns: 118.4,
+        p25_ns: 110.0,
+        p75_ns: 126.0,
+        iqr_pct: 13.5,
+        noisy: true
+      }),
+      makeEntry({
+        suite: 'workloads',
+        scenario: 'mixed_keys_buf_buf_out',
+        competitor: 'current',
+        algorithm: 'xxh3',
+        contract: 'buffer',
+        bytes: 46,
+        median_ns: 95.0,
+        p25_ns: 94.0,
+        p75_ns: 96.0,
+        iqr_pct: 2.1
+      }),
+      makeEntry({
+        suite: 'workloads',
+        scenario: 'mixed_keys_buf_buf_out',
+        competitor: 'baseline',
+        algorithm: 'xxh3',
+        contract: 'buffer',
+        bytes: 46,
+        median_ns: 570.0,
+        p25_ns: 565.0,
+        p75_ns: 575.0,
+        iqr_pct: 1.8
+      })
+    ];
+
+    fs.writeFileSync(path.join(artDir, 'run.json'), JSON.stringify(makeRun({ entries })));
+    const readmeFile = path.join(dir, 'README.md');
+    fs.writeFileSync(readmeFile, '# Title\n\n<!-- BENCHMARK_RESULTS_START -->\nOLD\n<!-- BENCHMARK_RESULTS_END -->\n');
+
+    const res = runSummary([
+      artDir,
+      path.join(dir, 'summary.md'),
+      '--fail-on-regression', '5',
+      '--charts-dir', chartsDir,
+      '--readme', readmeFile
+    ]);
+    assert.equal(res.status, 0, `expected exit 0, stderr=${res.stderr}`);
+
+    const streamSvg = fs.readFileSync(path.join(chartsDir, 'benchmark-streaming.svg'), 'utf8');
+    const latSvg = fs.readFileSync(path.join(chartsDir, 'benchmark-latency.svg'), 'utf8');
+    assert.match(streamSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.match(streamSvg, /33\.55 GB\/s/);
+    assert.match(streamSvg, /<\/svg>\n$/);
+    assert.doesNotMatch(streamSvg, /NaN|undefined/);
+
+    assert.match(latSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.match(latSvg, /62\.5 ns/);
+    assert.match(latSvg, /118\.4⚠ ns/);
+    assert.match(latSvg, /\(6\.0×\)/);
+    assert.match(latSvg, /<\/svg>\n$/);
+    assert.doesNotMatch(latSvg, /NaN|undefined/);
+
+    const updatedReadme = fs.readFileSync(readmeFile, 'utf8');
+    assert.match(updatedReadme, /!\[32 MB Distinct-Chunk Streaming Throughput \(Node 24 LTS\)\]\(assets\/benchmark-streaming\.svg\)/);
+    assert.match(updatedReadme, /!\[Mixed Real-World Keys Latency \(Node 24 LTS\)\]\(assets\/benchmark-latency\.svg\)/);
+    assert.match(updatedReadme, /GitHub Actions Benchmarks/);
+    assert.doesNotMatch(updatedReadme, /<details>|Full numeric tables|\| Platform \| Compiler \|/);
+  });
+});
+
+test('benchmark-summary does not write SVG charts when completeness or regression gate fails', () => {
+  withTempDir((dir) => {
+    const artDir = path.join(dir, 'artifacts');
+    const chartsDir = path.join(dir, 'assets');
+    fs.mkdirSync(artDir);
+    fs.writeFileSync(
+      path.join(artDir, 'run.json'),
+      JSON.stringify(makeRun({
+        entries: [
+          makeEntry({ competitor: 'current', median_ns: 130, p25_ns: 129, p75_ns: 131, iqr_pct: 1.5 }),
+          makeEntry({ competitor: 'baseline', median_ns: 100, p25_ns: 99, p75_ns: 101, iqr_pct: 2.0 })
+        ]
+      }))
+    );
+
+    const res = runSummary([
+      artDir,
+      path.join(dir, 'summary.md'),
+      '--fail-on-regression', '5',
+      '--charts-dir', chartsDir
+    ]);
+    assert.equal(res.status, 1);
+    assert.equal(fs.existsSync(chartsDir), false, 'charts-dir must not be created when gate fails');
+  });
+});
+

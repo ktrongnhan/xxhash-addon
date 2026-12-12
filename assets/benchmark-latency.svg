@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 470" width="860" height="470" role="img" aria-labelledby="lat-title lat-desc">
+  <title id="lat-title">Mixed Real-World Keys Latency (Node 24 LTS)</title>
+  <desc id="lat-desc">Two-panel horizontal bar chart comparing XXH3 one-shot latency on 1,024 distinct mixed real-world keys against zlib.crc32 (integer output) and xxhash-addon v2.1.2 (buffer output) across 8 prebuilt platforms in nanoseconds per operation (lower is better).</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .title { font-size: 15.5px; font-weight: 700; fill: #0f172a; }
+    .sub { font-size: 11.5px; fill: #475569; }
+    .panel { font-size: 12px; font-weight: 700; fill: #0f172a; }
+    .leg { font-size: 11px; font-weight: 500; fill: #475569; }
+    .plat { font-size: 11.8px; font-weight: 500; fill: #0f172a; }
+    .val-main { font-size: 10.5px; font-weight: 700; fill: #0f172a; }
+    .val-speedup { font-size: 10.5px; font-weight: 600; fill: #2563eb; }
+    .val-sub { font-size: 10.2px; font-weight: 500; fill: #475569; }
+    .tick { font-size: 10.2px; fill: #64748b; }
+    .foot { font-size: 10.5px; fill: #64748b; }
+  </style>
+  <rect x="0.5" y="0.5" width="859" height="469" rx="12" fill="#ffffff" stroke="#e2e8f0" />
+  <text x="20" y="30" class="title">Mixed Real-World Keys Latency (Node 24 LTS)</text>
+  <text x="20" y="49" class="sub">1,024 distinct keys (avg 46 B: IDs, UUIDs, tokens, URLs) · ns/op — lower is better · ⚠ = IQR &gt; 8%</text>
+  <text x="170" y="76" class="panel">Integer Output (zero Buffer alloc)</text>
+  <rect x="170" y="86" width="10" height="10" rx="2" fill="#2563eb" />
+  <text x="185" y="95" class="leg">XXH3.hashInt</text>
+  <rect x="276" y="86" width="10" height="10" rx="2" fill="#f59e0b" />
+  <text x="291" y="95" class="leg">zlib.crc32</text>
+  <text x="512" y="76" class="panel">Buffer Output (canonical 8-byte)</text>
+  <rect x="512" y="86" width="10" height="10" rx="2" fill="#2563eb" />
+  <text x="527" y="95" class="leg">XXH3.hash</text>
+  <rect x="602" y="86" width="10" height="10" rx="2" fill="#64748b" />
+  <text x="617" y="95" class="leg">v2.1.2 XXH3.hash</text>
+  <rect x="16" y="112" width="828" height="38" rx="4" fill="#f8fafc" />
+  <rect x="16" y="188" width="828" height="38" rx="4" fill="#f8fafc" />
+  <rect x="16" y="264" width="828" height="38" rx="4" fill="#f8fafc" />
+  <rect x="16" y="340" width="828" height="38" rx="4" fill="#f8fafc" />
+  <line x1="496" y1="68" x2="496" y2="436" stroke="#e2e8f0" stroke-width="1" />
+  <line x1="170.0" y1="112" x2="170.0" y2="416" stroke="#cbd5e1" stroke-width="1" />
+  <text x="170.0" y="432" text-anchor="middle" class="tick">0</text>
+  <line x1="248.7" y1="112" x2="248.7" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="248.7" y="432" text-anchor="middle" class="tick">50</text>
+  <line x1="327.3" y1="112" x2="327.3" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="327.3" y="432" text-anchor="middle" class="tick">100</text>
+  <line x1="406.0" y1="112" x2="406.0" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="406.0" y="432" text-anchor="middle" class="tick">150 ns</text>
+  <line x1="512.0" y1="112" x2="512.0" y2="416" stroke="#cbd5e1" stroke-width="1" />
+  <text x="512.0" y="432" text-anchor="middle" class="tick">0</text>
+  <line x1="570.0" y1="112" x2="570.0" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="570.0" y="432" text-anchor="middle" class="tick">300</text>
+  <line x1="628.0" y1="112" x2="628.0" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="628.0" y="432" text-anchor="middle" class="tick">600</text>
+  <line x1="686.0" y1="112" x2="686.0" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="686.0" y="432" text-anchor="middle" class="tick">900</text>
+  <line x1="744.0" y1="112" x2="744.0" y2="416" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="744.0" y="432" text-anchor="middle" class="tick">1200 ns</text>
+  <text x="158" y="134.5" text-anchor="end" class="plat">Windows x64</text>
+  <rect x="170" y="118" width="79.8" height="11" rx="2.5" fill="#2563eb" />
+  <text x="254.8" y="127" class="val-main">50.7 ns</text>
+  <rect x="170" y="132" width="147.4" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="322.4" y="140.5" class="val-sub">93.7 ns</text>
+  <rect x="512" y="118" width="13.7" height="11" rx="2.5" fill="#2563eb" />
+  <text x="530.7" y="127" class="val-main">70.7 ns<tspan class="val-speedup"> (4.7×)</tspan></text>
+  <rect x="512" y="132" width="64.8" height="10" rx="2.5" fill="#64748b" />
+  <text x="581.8" y="140.5" class="val-sub">335.3 ns</text>
+  <text x="158" y="172.5" text-anchor="end" class="plat">macOS arm64</text>
+  <rect x="170" y="156" width="89.6" height="11" rx="2.5" fill="#2563eb" />
+  <text x="264.6" y="165" class="val-main">56.9⚠ ns</text>
+  <rect x="170" y="170" width="68.0" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="243.0" y="178.5" class="val-sub">43.2 ns</text>
+  <rect x="512" y="156" width="18.5" height="11" rx="2.5" fill="#2563eb" />
+  <text x="535.5" y="165" class="val-main">95.5 ns<tspan class="val-speedup"> (3.3×)</tspan></text>
+  <rect x="512" y="170" width="61.6" height="10" rx="2.5" fill="#64748b" />
+  <text x="578.6" y="178.5" class="val-sub">318.8 ns</text>
+  <text x="158" y="210.5" text-anchor="end" class="plat">Linux arm64 (musl)</text>
+  <rect x="170" y="194" width="94.8" height="11" rx="2.5" fill="#2563eb" />
+  <text x="269.8" y="203" class="val-main">60.2 ns</text>
+  <rect x="170" y="208" width="181.2" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="356.2" y="216.5" class="val-sub">115.2 ns</text>
+  <rect x="512" y="194" width="20.5" height="11" rx="2.5" fill="#2563eb" />
+  <text x="537.5" y="203" class="val-main">106.2 ns<tspan class="val-speedup"> (6.5×)</tspan></text>
+  <rect x="512" y="208" width="133.5" height="10" rx="2.5" fill="#64748b" />
+  <text x="650.5" y="216.5" class="val-sub">690.7 ns</text>
+  <text x="158" y="248.5" text-anchor="end" class="plat">Linux arm64 (glibc)</text>
+  <rect x="170" y="232" width="125.4" height="11" rx="2.5" fill="#2563eb" />
+  <text x="300.4" y="241" class="val-main">79.7 ns</text>
+  <rect x="170" y="246" width="196.4" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="371.4" y="254.5" class="val-sub">124.8 ns</text>
+  <rect x="512" y="232" width="29.6" height="11" rx="2.5" fill="#2563eb" />
+  <text x="546.6" y="241" class="val-main">152.9 ns<tspan class="val-speedup"> (5.6×)</tspan></text>
+  <rect x="512" y="246" width="165.2" height="10" rx="2.5" fill="#64748b" />
+  <text x="682.2" y="254.5" class="val-sub">854.7 ns</text>
+  <text x="158" y="286.5" text-anchor="end" class="plat">Linux x64 (glibc)</text>
+  <rect x="170" y="270" width="139.2" height="11" rx="2.5" fill="#2563eb" />
+  <text x="314.2" y="279" class="val-main">88.5 ns</text>
+  <rect x="170" y="284" width="201.8" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="376.8" y="292.5" class="val-sub">128.2 ns</text>
+  <rect x="512" y="270" width="27.7" height="11" rx="2.5" fill="#2563eb" />
+  <text x="544.7" y="279" class="val-main">143.0 ns<tspan class="val-speedup"> (7.4×)</tspan></text>
+  <rect x="512" y="284" width="205.7" height="10" rx="2.5" fill="#64748b" />
+  <text x="722.7" y="292.5" class="val-sub">1063.8 ns</text>
+  <text x="158" y="324.5" text-anchor="end" class="plat">Linux x64 (musl)</text>
+  <rect x="170" y="308" width="150.7" height="11" rx="2.5" fill="#2563eb" />
+  <text x="325.7" y="317" class="val-main">95.8 ns</text>
+  <rect x="170" y="322" width="209.2" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="384.2" y="330.5" class="val-sub">133.0 ns</text>
+  <rect x="512" y="308" width="29.7" height="11" rx="2.5" fill="#2563eb" />
+  <text x="546.7" y="317" class="val-main">153.6 ns<tspan class="val-speedup"> (4.6×)</tspan></text>
+  <rect x="512" y="322" width="137.1" height="10" rx="2.5" fill="#64748b" />
+  <text x="654.1" y="330.5" class="val-sub">709.2 ns</text>
+  <text x="158" y="362.5" text-anchor="end" class="plat">Windows arm64</text>
+  <rect x="170" y="346" width="155.5" height="11" rx="2.5" fill="#2563eb" />
+  <text x="330.5" y="355" class="val-main">98.8 ns</text>
+  <rect x="170" y="360" width="197.5" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="372.5" y="368.5" class="val-sub">125.5 ns</text>
+  <rect x="512" y="346" width="29.0" height="11" rx="2.5" fill="#2563eb" />
+  <text x="546.0" y="355" class="val-main">150.2⚠ ns<tspan class="val-speedup"> (4.9×)</tspan></text>
+  <rect x="512" y="360" width="142.2" height="10" rx="2.5" fill="#64748b" />
+  <text x="659.2" y="368.5" class="val-sub">735.5 ns</text>
+  <text x="158" y="400.5" text-anchor="end" class="plat">macOS x64</text>
+  <rect x="170" y="384" width="155.7" height="11" rx="2.5" fill="#2563eb" />
+  <text x="330.7" y="393" class="val-main">98.9 ns</text>
+  <rect x="170" y="398" width="202.2" height="10" rx="2.5" fill="#f59e0b" />
+  <text x="377.2" y="406.5" class="val-sub">128.5⚠ ns</text>
+  <rect x="512" y="384" width="29.9" height="11" rx="2.5" fill="#2563eb" />
+  <text x="546.9" y="393" class="val-main">154.6 ns<tspan class="val-speedup"> (5.3×)</tspan></text>
+  <rect x="512" y="398" width="159.6" height="10" rx="2.5" fill="#64748b" />
+  <text x="676.6" y="406.5" class="val-sub">825.6 ns</text>
+  <text x="20" y="456" class="foot">Apples-to-apples by output contract · Median of 7 interleaved rounds with GC barriers · xxHash v0.8.4</text>
+</svg>

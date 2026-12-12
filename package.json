@@ -1,7 +1,7 @@
 {
   "name": "xxhash-addon",
   "version": "2.1.2",
-  "description": "Yet another xxhash addon for Node.js",
+  "description": "Fast, audited native xxHash (XXH32, XXH64, XXH3, XXH128) for Node.js, Bun, and Deno.",
   "main": "xxhash-addon.js",
   "typings": "index.d.ts",
   "scripts": {
