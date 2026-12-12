@@ -1,4 +1,24 @@
 ## Unreleased
+### Performance
+- Rewrite native layer in pure C99 targeting Node-API v8 (`NAPI_VERSION=8`) with `XXH_INLINE_ALL`, `-O3 -flto -fvisibility=hidden`, and hybrid inline (`<= 240 B`) + x86 AVX2/AVX-512 runtime dispatch (`> 240 B`).
+- Eliminate `napi_wrap` / `napi_unwrap` / native finalizers on streaming hashers by storing states in private `#state` `ArrayBuffer`s (64-byte aligned for `XXH3_state_t`).
+- Eliminate `napi_create_buffer` per-call overhead (~250 ns) via Node's `Buffer.allocUnsafe()` slab pool for `hash()` / `digest()`, plus `hashInt()` / `hashHex()` / `digestInt()` / `digestHex()`.
+- Add register-staged `XXH32`/`XXH64` streaming updates and standard UTF-8 string encoding (`Buffer.from(input, 'utf8')`) feeding the zero-copy binary native path.
+- Add fast direct `'data'` listener path for Node.js `Readable` streams in `hashStream*()`.
+- Standardize all 8 release prebuilds and CI benchmarks on Clang (`manylinux_2_28` Clang+LLD, Alpine musl Clang+LLD, macOS Apple Clang, Windows ClangCL) while upgrading MSVC fallback to `/Ob3 /GL /LTCG /MT /Brepro`.
+
+### Features
+- Add `hashInt`, `hashHex`, `hashStream`, `hashStreamInt`, `hashStreamHex`, `createHasher`, `byteLength`, and `withSeed` to `XXHash32`, `XXHash64`, `XXHash3`, and `XXHash128`.
+- Add `withSecret` and `withSecretAndSeed` to `XXHash3` and `XXHash128` (with lazy 192-byte secret derivation on `withSeed` for inputs `> 240` bytes).
+- Add `digestInt`, `digestHex`, `clone`, `byteLength`, and chainable `update` / `reset` to all streaming hashers.
+- Accept `Buffer`, `TypedArray`, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`, and UTF-8 `string` inputs across all one-shot and streaming APIs, and `number` / `bigint` / binary / omitted seeds in constructors.
+
+### Fixes & Security
+- Always-on runtime argument, bounds, and seed/secret validation (eliminating undefined behavior / crashes on invalid inputs and fixing constructor error-path memory leaks).
+- Encapsulate internal hasher state in ES2022 `#private` fields and make secret buffers immutable private copies.
+- Thread-safe eager x86 SIMD dispatch initialization on Windows (`InitOnceExecuteOnce`) and POSIX.
+- Upgrade Linux glibc prebuilds to `manylinux_2_28` (x64 & arm64, Clang+LLD) and enforce automated binary audits (`scripts/audit-binary.js`) across Linux glibc/musl, macOS, and Windows.
+- Include `/xxHash/LICENSE` in published npm tarballs and update `engines.node` to `>=16.0.0`.
 
 ## v2.1.2
 ### Fixes

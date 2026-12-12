@@ -7,7 +7,9 @@
   "scripts": {
     "install": "node install.js",
     "test": "node xxhash-addon.test.js",
-    "benchmark": "node benchmark.js",
+    "test:scripts": "node --test scripts/audit-binary.test.js scripts/benchmark.test.js",
+    "audit:binary": "node scripts/audit-binary.js build/Release/addon.node",
+    "benchmark": "node --expose-gc benchmark.js",
     "ci:build": "node-gyp rebuild --verbose --ensure --jobs max",
     "debug:build": "DEBUG=1 node-gyp rebuild --debug --verbose --ensure --jobs max",
     "debug:build:windows": "set DEBUG=1 && node-gyp rebuild --debug --verbose --ensure --jobs max && set DEBUG=",
@@ -15,6 +17,7 @@
     "debug:benchmark:windows": "set DEBUG=1 && node benchmark.js && set DEBUG="
   },
   "files": [
+    "/xxHash/LICENSE",
     "/xxHash/xxhash.h",
     "/xxHash/xxhash.c",
     "/xxHash/xxh_x86dispatch.c",
@@ -52,6 +55,6 @@
   },
   "homepage": "https://github.com/ktrongnhan/xxhash-addon#readme",
   "engines": {
-    "node": ">=8.6.0 <9.0.0 || >=10.0.0"
+    "node": ">=16.0.0"
   }
 }

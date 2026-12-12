@@ -1,141 +1,391 @@
 name: Benchmarks
 
 on:
-  push:
-    branches: [master]
-    paths-ignore: ['README.md']
   workflow_dispatch:
+    inputs:
+      update_readme:
+        description: 'Create a PR to update README.md with the new headline benchmark tables'
+        type: boolean
+        default: false
+      baseline_version:
+        description: 'Pinned published xxhash-addon npm version to benchmark against'
+        type: string
+        default: '2.1.2'
+      fail_on_regression_pct:
+        description: 'Fail summary job if any low-variance cell regresses by more than this % vs baseline (0 = report only)'
+        type: string
+        default: '5'
 
 jobs:
-  benchmark:
+  # ─── Stage 1: Compile all 8 prebuilt platforms consistently with Clang ───
+  build-linux-glibc:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Linux x86_64 - GCC
           - runner: ubuntu-latest
-            os_label: linux-x64
-            cc: gcc
-            node_version: 24
-          # Linux x86_64 - Clang
-          - runner: ubuntu-latest
-            os_label: linux-x64
-            cc: clang
-            node_version: 24
-          # Linux ARM64 - GCC
+            arch: x64
+            platform: linux-x64-glibc
+            image: quay.io/pypa/manylinux_2_28_x86_64
           - runner: ubuntu-24.04-arm
-            os_label: linux-arm64
-            cc: gcc
-            node_version: 24
-          # Linux ARM64 - Clang
-          - runner: ubuntu-24.04-arm
-            os_label: linux-arm64
-            cc: clang
-            node_version: 24
-          # macOS ARM64 - Clang
-          - runner: macos-latest
-            os_label: macos-arm64
-            cc: clang
-            node_version: 24
-          # macOS x86_64 - Clang
-          - runner: macos-15-intel
-            os_label: macos-x64
-            cc: clang
-            node_version: 24
-          # Windows x86_64 - MSVC
-          - runner: windows-latest
-            os_label: win-x64
-            cc: msvc
-            node_version: 24
-          # Windows ARM64 - MSVC
-          - runner: windows-11-arm
-            os_label: win-arm64
-            cc: msvc
-            node_version: 24
-
-    name: Bench ${{ matrix.os_label }} ${{ matrix.cc }} Node ${{ matrix.node_version }}
-
+            arch: arm64
+            platform: linux-arm64-glibc
+            image: quay.io/pypa/manylinux_2_28_aarch64
+    name: Build Clang (${{ matrix.platform }})
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node_version }}
-
-      - name: Install Clang
-        if: matrix.cc == 'clang' && startsWith(matrix.runner, 'ubuntu')
-        run: sudo apt-get update && sudo apt-get install -y clang
-
-      - name: Detect compiler version (Unix)
-        if: matrix.cc != 'msvc'
-        id: compiler_unix
+      - name: Build, test, and audit inside manylinux_2_28 (Clang + LLD)
         run: |
-          VERSION=$(${{ matrix.cc }} --version | head -1)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+            dnf install -y clang lld
+            mkdir -p bench-meta "prebuilds/linux-${{ matrix.arch }}"
+            clang --version | head -1 > bench-meta/compiler.txt
+            cat bench-meta/compiler.txt
+            NODE_VER="v24.13.1"
+            TARBALL="node-${NODE_VER}-linux-${{ matrix.arch }}.tar.xz"
+            curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${TARBALL}"
+            curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt"
+            grep " ${TARBALL}$" SHASUMS256.txt | sha256sum -c -
+            tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
+            rm -f "${TARBALL}" SHASUMS256.txt
+            npm ci --ignore-scripts
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
+            npm test
+            node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
+            cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
+            strip "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-prebuild-${{ matrix.platform }}
+          path: |
+            prebuilds/
+            bench-meta/compiler.txt
+          retention-days: 7
 
-      - name: Detect compiler version (Windows)
-        if: matrix.cc == 'msvc'
-        id: compiler_win
+  build-linux-musl:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+            platform: linux-x64-musl
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            platform: linux-arm64-musl
+    name: Build Clang (${{ matrix.platform }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build, test, and audit inside Alpine (Clang + LLD)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c '
+            apk add --no-cache python3 make clang lld musl-dev gcc binutils
+            mkdir -p bench-meta "prebuilds/linux-${{ matrix.arch }}"
+            clang --version | head -1 > bench-meta/compiler.txt
+            cat bench-meta/compiler.txt
+            npm ci --ignore-scripts
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
+            npm test
+            node scripts/audit-binary.js build/Release/addon.node --musl
+            cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node"
+            strip "prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-prebuild-${{ matrix.platform }}
+          path: |
+            prebuilds/
+            bench-meta/compiler.txt
+          retention-days: 7
+
+  build-darwin-win32:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            os: darwin
+            arch: arm64
+            platform: darwin-arm64
+            macos_target: '11.0'
+            use_clang_cl: ''
+          - runner: macos-15-intel
+            os: darwin
+            arch: x64
+            platform: darwin-x64
+            macos_target: '10.15'
+            use_clang_cl: ''
+          - runner: windows-latest
+            os: win32
+            arch: x64
+            platform: win32-x64
+            macos_target: ''
+            use_clang_cl: '1'
+          - runner: windows-11-arm
+            os: win32
+            arch: arm64
+            platform: win32-arm64
+            macos_target: ''
+            use_clang_cl: '1'
+    name: Build Clang (${{ matrix.platform }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Ensure ClangCL toolset (Windows)
+        if: matrix.os == 'win32'
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsVersion = & $vswhere -latest -property installationVersion
-          echo "version=MSVC $vsVersion" >> $env:GITHUB_OUTPUT
-
-      - name: Build
-        run: npm install
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
+      - name: Record Clang version (macOS)
+        if: matrix.os == 'darwin'
+        run: |
+          mkdir -p bench-meta
+          clang --version | head -1 > bench-meta/compiler.txt
+          cat bench-meta/compiler.txt
+      - name: Record ClangCL version (Windows)
+        if: matrix.os == 'win32'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bench-meta | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $archSub = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'ARM64' } else { 'x64' }
+          $clangPath = Join-Path $vsPath "VC\Tools\Llvm\$archSub\bin\clang-cl.exe"
+          if (-not (Test-Path $clangPath)) {
+            $clangPath = Join-Path $vsPath "VC\Tools\Llvm\x64\bin\clang-cl.exe"
+          }
+          if (-not (Test-Path $clangPath)) {
+            $clangPath = Join-Path $vsPath "VC\Tools\Llvm\bin\clang-cl.exe"
+          }
+          $ver = if (Test-Path $clangPath) { (& $clangPath --version | Select-Object -First 1) } else { "ClangCL" }
+          "ClangCL $ver" | Out-File -FilePath bench-meta/compiler.txt -Encoding ascii -NoNewline
+          Get-Content bench-meta/compiler.txt
+      - name: Build addon
+        run: npm ci --ignore-scripts && npm run ci:build
         env:
-          CC: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
-          CXX: ${{ matrix.cc != 'msvc' && matrix.cc || '' }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+          USE_CLANG_CL: ${{ matrix.use_clang_cl }}
+      - name: Verify ClangCL toolset (Windows)
+        if: matrix.os == 'win32'
+        shell: bash
+        run: grep -q '<PlatformToolset>ClangCL</PlatformToolset>' build/addon.vcxproj
+      - name: Run tests
+        run: npm test
+      - name: Audit binary (macOS)
+        if: matrix.os == 'darwin'
+        run: node scripts/audit-binary.js build/Release/addon.node --max-minos "${{ matrix.macos_target }}"
+      - name: Audit binary (Windows)
+        if: matrix.os == 'win32'
+        run: node scripts/audit-binary.js build/Release/addon.node
+      - name: Prepare prebuild
+        shell: bash
+        run: |
+          DIR="prebuilds/${{ matrix.os }}-${{ matrix.arch }}"
+          mkdir -p "$DIR"
+          cp build/Release/addon.node "${DIR}/addon.napi.node"
+      - name: Strip binary (macOS)
+        if: matrix.os == 'darwin'
+        run: strip -x "prebuilds/${{ matrix.os }}-${{ matrix.arch }}/addon.napi.node"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-prebuild-${{ matrix.platform }}
+          path: |
+            prebuilds/
+            bench-meta/compiler.txt
+          retention-days: 7
 
-      - name: Run benchmark
+  # ─── Stage 2a: Benchmark native platforms × supported Node versions ───
+  benchmark-native:
+    needs: [build-linux-glibc, build-darwin-win32]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux x64 glibc (Node 18, 20, 22, 24, 26)
+          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 18 }
+          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 20 }
+          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 22 }
+          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 24 }
+          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 26 }
+          # Linux arm64 glibc (Node 18, 20, 22, 24, 26)
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 18 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 20 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 22 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 24 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 26 }
+          # macOS arm64 (Node 18, 20, 22, 24, 26)
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 18 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 20 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 22 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 24 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 26 }
+          # macOS x64 (Node 18, 20, 22, 24, 26)
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 18 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 20 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 22 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 24 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 26 }
+          # Windows x64 (Node 18, 20, 22, 24, 26)
+          - { runner: windows-latest, platform: win32-x64, node_version: 18 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 20 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 22 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 24 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 26 }
+          # Windows arm64 (Node 20, 22, 24, 26 — official Node.js win-arm64 starts at v20)
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 20 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 22 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 24 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 26 }
+    name: Bench ${{ matrix.platform }} Node ${{ matrix.node_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node_version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-prebuild-${{ matrix.platform }}
+      - name: Install runtime dependency & published baseline
         shell: bash
         env:
-          BENCHMARK_COMPILER: ${{ matrix.cc != 'msvc' && steps.compiler_unix.outputs.version || steps.compiler_win.outputs.version }}
-          BENCHMARK_OUTPUT: benchmark-results.json
-        run: node benchmark.js
-
-      - name: Upload results
-        uses: actions/upload-artifact@v4
+          BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
+        run: |
+          rm -rf build
+          npm ci --ignore-scripts
+          mkdir -p "$RUNNER_TEMP/baseline"
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/baseline" "xxhash-addon@${BASELINE_VERSION}"
+          node -e "require('./xxhash-addon'); require(process.env.RUNNER_TEMP + '/baseline/node_modules/xxhash-addon');"
+      - name: Run benchmark
+        shell: bash
+        run: |
+          COMPILER=$(tr -d '\r\n' < bench-meta/compiler.txt)
+          BENCHMARK_PLATFORM="${{ matrix.platform }}" \
+          BENCHMARK_COMPILER="$COMPILER" \
+          BENCHMARK_BASELINE_DIR="$RUNNER_TEMP/baseline" \
+          BENCHMARK_OUTPUT="benchmark-results.json" \
+            node --expose-gc benchmark.js
+      - uses: actions/upload-artifact@v4
         with:
-          name: bench-${{ matrix.os_label }}-${{ matrix.cc }}-node${{ matrix.node_version }}
+          name: bench-result-${{ matrix.platform }}-node${{ matrix.node_version }}
           path: benchmark-results.json
           retention-days: 90
 
-  summary:
-    needs: benchmark
-    if: always()
-    runs-on: ubuntu-latest
-    name: Benchmark Summary
-
+  # ─── Stage 2b: Benchmark Linux musl (Alpine) × supported Node versions ───
+  benchmark-musl:
+    needs: [build-linux-musl]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 18 }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 20 }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 22 }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 24 }
+          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 26 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 18 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 20 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 22 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 24 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 26 }
+    name: Bench ${{ matrix.platform }} Node ${{ matrix.node_version }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-prebuild-${{ matrix.platform }}
+      - name: Run benchmark inside Alpine container
+        env:
+          BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
+        run: |
+          rm -rf build
+          docker run --rm -e BASELINE_VERSION -v "${{ github.workspace }}:/work" -w /work "node:${{ matrix.node_version }}-alpine" sh -eu -c '
+            npm ci --ignore-scripts
+            mkdir -p /tmp/baseline
+            npm install --no-save --no-audit --no-fund --prefix /tmp/baseline "xxhash-addon@${BASELINE_VERSION}"
+            node -e "require(\"./xxhash-addon\"); require(\"/tmp/baseline/node_modules/xxhash-addon\");"
+            COMPILER=$(tr -d "\r\n" < bench-meta/compiler.txt)
+            BENCHMARK_PLATFORM="${{ matrix.platform }}" \
+            BENCHMARK_COMPILER="$COMPILER" \
+            BENCHMARK_BASELINE_DIR="/tmp/baseline" \
+            BENCHMARK_OUTPUT="benchmark-results.json" \
+              node --expose-gc benchmark.js
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-result-${{ matrix.platform }}-node${{ matrix.node_version }}
+          path: benchmark-results.json
+          retention-days: 90
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+  # ─── Stage 3: Consolidated summary, regression gate & optional README PR ───
+  summary:
+    needs: [benchmark-native, benchmark-musl]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    name: Benchmark Summary
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
-
       - name: Download all benchmark artifacts
         uses: actions/download-artifact@v4
         with:
           path: benchmark-artifacts
-          pattern: bench-*
-
-      - name: Generate summary
-        run: node benchmark-summary.js benchmark-artifacts "$GITHUB_STEP_SUMMARY" --readme README.md
-
+          pattern: bench-result-*
+      - name: Generate summary & run regression gate
+        id: summary
+        env:
+          BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
+          THRESHOLD: ${{ inputs.fail_on_regression_pct || '5' }}
+        run: |
+          README_ARGS=""
+          if [ "${{ inputs.update_readme }}" = "true" ]; then
+            README_ARGS="--readme README.md"
+          fi
+          node benchmark-summary.js benchmark-artifacts "$GITHUB_STEP_SUMMARY" \
+            --markdown-out benchmark-summary.md \
+            --fail-on-regression "$THRESHOLD" \
+            --require-full-matrix \
+            --require-baseline-version "$BASELINE_VERSION" \
+            $README_ARGS
+      - name: Upload consolidated summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-summary-markdown
+          path: benchmark-summary.md
+          retention-days: 90
       - name: Create PR to update README
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: success() && inputs.update_readme == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 41898282 is the GitHub user ID of github-actions[bot].
-          # This email format lets GitHub attribute commits to the bot's profile.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add README.md
@@ -148,7 +398,7 @@ jobs:
             git push origin "$BRANCH"
             gh pr create \
               --title "Update benchmark results in README" \
-              --body "Auto-generated by the benchmark workflow. Merging this updates the throughput table in README.md." \
+              --body "Auto-generated by the exhaustive benchmark workflow. Merging this updates the headline latency & throughput tables in README.md." \
               --base master \
               --head "$BRANCH"
           fi

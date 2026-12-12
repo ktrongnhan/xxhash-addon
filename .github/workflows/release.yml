@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New stable version to prepare and release (e.g. 2.1.1)'
+        description: 'New stable version to prepare and release (e.g. 2.2.0)'
         required: true
         type: string
       dry_run:
@@ -89,7 +89,61 @@ jobs:
             CHANGELOG.md
           retention-days: 7
 
-  # ─── Stage 2: Build prebuilt binaries (native runners) ─────────────
+  # ─── Stage 2a: Build Linux glibc prebuilds (manylinux_2_28) ────────
+  prebuild-linux-glibc:
+    needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+            image: quay.io/pypa/manylinux_2_28_x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            image: quay.io/pypa/manylinux_2_28_aarch64
+    name: Build linux-${{ matrix.arch }} glibc (manylinux_2_28)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-metadata
+
+      - name: Build, test, and audit in manylinux_2_28 container (Clang + LLD)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+            dnf install -y clang lld
+            clang --version
+            NODE_VER="v24.13.1"
+            TARBALL="node-${NODE_VER}-linux-${{ matrix.arch }}.tar.xz"
+            curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${TARBALL}"
+            curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt"
+            grep " ${TARBALL}$" SHASUMS256.txt | sha256sum -c -
+            tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
+            rm -f "${TARBALL}" SHASUMS256.txt
+            npm ci --ignore-scripts
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
+            npm test
+            node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
+            mkdir -p "prebuilds/linux-${{ matrix.arch }}"
+            cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
+            strip "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
+            ls -lh "prebuilds/linux-${{ matrix.arch }}/"
+          '
+
+      - name: Upload prebuild
+        uses: actions/upload-artifact@v4
+        with:
+          name: prebuild-linux-${{ matrix.arch }}-glibc
+          path: prebuilds/
+          retention-days: 7
+
+  # ─── Stage 2b: Build macOS & Windows (ClangCL) prebuilds ───────────
   prebuild:
     needs: prepare
     if: needs.prepare.outputs.ready == 'true'
@@ -98,32 +152,26 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: ubuntu-22.04
-            platform: linux
-            arch: x64
-            libc: glibc
-          - runner: ubuntu-24.04-arm
-            platform: linux
-            arch: arm64
-            libc: glibc
           - runner: macos-latest
             platform: darwin
             arch: arm64
             macos_target: '11.0'
-            libc: ''
+            use_clang_cl: ''
           - runner: macos-15-intel
             platform: darwin
             arch: x64
             macos_target: '10.15'
-            libc: ''
+            use_clang_cl: ''
           - runner: windows-latest
             platform: win32
             arch: x64
-            libc: ''
+            macos_target: ''
+            use_clang_cl: '1'
           - runner: windows-11-arm
             platform: win32
             arch: arm64
-            libc: ''
+            macos_target: ''
+            use_clang_cl: '1'
 
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
     steps:
@@ -139,39 +187,53 @@ jobs:
         with:
           node-version: 24
 
+      - name: Ensure ClangCL toolset (Windows)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $clangProps = Get-ChildItem -Path "$vsPath\MSBuild\Microsoft\VC" -Recurse -Filter "Microsoft.Cpp.ClangCl.Common.props" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clangProps) {
+            Write-Host "Installing Visual Studio ClangCL toolset component..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
+          }
+
       - name: Build addon
-        run: npm ci
+        run: npm ci --ignore-scripts && npm run ci:build
         env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target || '' }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+          USE_CLANG_CL: ${{ matrix.use_clang_cl }}
+
+      - name: Verify ClangCL toolset (Windows)
+        if: matrix.platform == 'win32'
+        shell: bash
+        run: grep -q '<PlatformToolset>ClangCL</PlatformToolset>' build/addon.vcxproj
 
       - name: Run tests
         run: npm test
 
-      - name: Audit glibc symbols (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          echo "=== Required GLIBC versions ==="
-          objdump -T build/Release/addon.node | grep GLIBC | sed 's/.*GLIBC_/GLIBC_/' | sort -uV
-          echo ""
-          echo "If you see GLIBC versions above 2.28, investigate -- Node.js 18+ requires glibc 2.28."
+      - name: Audit binary (macOS)
+        if: matrix.platform == 'darwin'
+        run: node scripts/audit-binary.js build/Release/addon.node --max-minos "${{ matrix.macos_target }}"
+
+      - name: Audit binary (Windows)
+        if: matrix.platform == 'win32'
+        run: node scripts/audit-binary.js build/Release/addon.node
 
       - name: Prepare prebuild
         shell: bash
         run: |
           DIR="prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"
           mkdir -p "$DIR"
-          SUFFIX="${{ matrix.libc != '' && format('.{0}', matrix.libc) || '' }}"
-          cp build/Release/addon.node "${DIR}/addon.napi${SUFFIX}.node"
-          echo "Prebuild: ${DIR}/addon.napi${SUFFIX}.node"
+          cp build/Release/addon.node "${DIR}/addon.napi.node"
+          echo "Prebuild: ${DIR}/addon.napi.node"
           ls -lh "${DIR}/"
-
-      - name: Strip binary (Linux)
-        if: matrix.platform == 'linux'
-        run: strip "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"/*.node
 
       - name: Strip binary (macOS)
         if: matrix.platform == 'darwin'
-        run: strip -x "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"/*.node
+        run: strip -x "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}/addon.napi.node"
 
       - name: Upload prebuild
         uses: actions/upload-artifact@v4
@@ -189,7 +251,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: ubuntu-22.04
+          - runner: ubuntu-latest
             arch: x64
           - runner: ubuntu-24.04-arm
             arch: arm64
@@ -204,15 +266,18 @@ jobs:
         with:
           name: release-metadata
 
-      - name: Build and test in Alpine container
+      - name: Build, test, and audit in Alpine container (Clang + LLD)
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -c "
-            apk add --no-cache python3 make g++ &&
-            npm ci &&
-            npm test &&
-            mkdir -p prebuilds/linux-${{ matrix.arch }} &&
-            cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node &&
-            strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node &&
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
+            apk add --no-cache python3 make clang lld musl-dev gcc binutils
+            clang --version
+            npm ci --ignore-scripts
+            CC=clang CXX=clang USE_LLD=1 npm run ci:build
+            npm test
+            node scripts/audit-binary.js build/Release/addon.node --musl
+            mkdir -p prebuilds/linux-${{ matrix.arch }}
+            cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
+            strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
             ls -lh prebuilds/linux-${{ matrix.arch }}/
           "
 
@@ -225,7 +290,7 @@ jobs:
 
   # ─── Stage 4: Verify prebuilds on each platform ────────────────────
   verify:
-    needs: [prebuild, prebuild-musl]
+    needs: [prebuild-linux-glibc, prebuild, prebuild-musl]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: true
@@ -275,7 +340,6 @@ jobs:
       - name: Verify prebuild loads (no compiled build)
         shell: bash
         run: |
-          # Remove any compiled build to force prebuild usage
           rm -rf build
           node -e "
             var m = require('./xxhash-addon');
@@ -287,9 +351,45 @@ jobs:
       - name: Run full test suite with prebuilds
         run: node xxhash-addon.test.js
 
+  verify-musl:
+    needs: [prebuild-linux-glibc, prebuild, prebuild-musl]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    name: Verify linux-${{ matrix.arch }} musl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-metadata
+
+      - name: Download all prebuilds
+        uses: actions/download-artifact@v4
+        with:
+          path: prebuilds
+          pattern: prebuild-*
+          merge-multiple: true
+
+      - name: Run full test suite inside Alpine (no compiler)
+        run: |
+          rm -rf build
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
+            npm ci --ignore-scripts
+            node xxhash-addon.test.js
+          "
+
   # ─── Stage 5: Publish ──────────────────────────────────────────────
   publish:
-    needs: [prepare, verify]
+    needs: [prepare, verify, verify-musl]
     runs-on: ubuntu-latest
     permissions:
       contents: write

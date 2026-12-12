@@ -385,4 +385,615 @@ hasher128Seeded.update(sanityBuffer.slice(0, 1));
 hasher128Seeded.update(Buffer.alloc(0));
 assert.strictEqual(hex(hasher128Seeded.digest()), '89B99554BA22467CB53D5557E7F76F8D');
 
-console.log('\nAll tests passed.');
+// ══════════════════════════════════════════════════════════════════════
+// v2.2 Comprehensive Test Suite (API, inputs, streams, safety, threads)
+// ══════════════════════════════════════════════════════════════════════
+
+const vm = require('vm');
+const { Readable, PassThrough } = require('stream');
+const { Worker } = require('worker_threads');
+
+const ALL_ALGOS = [
+  { name: 'XXHash32', Cls: XXHash32, width: 4, is32: true, hasSecret: false },
+  { name: 'XXHash64', Cls: XXHash64, width: 8, is32: false, hasSecret: false },
+  { name: 'XXHash3', Cls: XXHash3, width: 8, is32: false, hasSecret: true },
+  { name: 'XXHash128', Cls: XXHash128, width: 16, is32: false, hasSecret: true }
+];
+
+function checkDigestFormats(label, Cls, width, input) {
+  const buf = Cls.hash(input);
+  const intVal = Cls.hashInt(input);
+  const hexVal = Cls.hashHex(input);
+
+  assert.strictEqual(Cls.hashInto, undefined, `${label}: hashInto must not be exposed`);
+  assert.ok(Buffer.isBuffer(buf), `${label}: hash returns Buffer`);
+  assert.strictEqual(buf.length, width, `${label}: hash length`);
+  assert.strictEqual(hexVal.length, width * 2, `${label}: hashHex length`);
+  assert.strictEqual(hexVal, hexVal.toLowerCase(), `${label}: hashHex lowercase`);
+  assert.strictEqual(buf.toString('hex'), hexVal, `${label}: hash vs hashHex`);
+  assert.strictEqual(
+    intVal.toString(16).padStart(width * 2, '0'),
+    hexVal,
+    `${label}: hashInt vs hashHex`
+  );
+  if (width === 4) {
+    assert.strictEqual(typeof intVal, 'number', `${label}: XXHash32 hashInt is number`);
+    assert.ok(intVal >= 0 && intVal <= 0xffffffff, `${label}: uint32 range`);
+  } else {
+    assert.strictEqual(typeof intVal, 'bigint', `${label}: 64/128-bit hashInt is bigint`);
+    assert.ok(intVal >= 0n, `${label}: unsigned bigint`);
+  }
+  return hexVal;
+}
+
+console.log('v2.2 - byteLength, output formats, and boundary lengths');
+const boundaryLengths = [0, 1, 3, 4, 8, 16, 17, 31, 32, 128, 129, 240, 241, 256, 257, 1024, 65536];
+const bigBuf = Buffer.alloc(65536);
+for (let i = 0; i < bigBuf.length; i++) bigBuf[i] = (i * 37 + 13) & 0xff;
+
+for (const { name, Cls, width } of ALL_ALGOS) {
+  assert.strictEqual(Cls.byteLength, width, `${name}.byteLength`);
+  const inst = Cls.createHasher();
+  assert.strictEqual(inst.byteLength, width, `${name} instance.byteLength`);
+  assert.ok(inst instanceof Cls, `${name}.createHasher instanceof`);
+  assert.strictEqual(inst.digestInto, undefined, `${name} instance.digestInto must not be exposed`);
+
+  for (const len of boundaryLengths) {
+    const slice = bigBuf.subarray(0, len);
+    const expectedHex = checkDigestFormats(`${name}[${len}]`, Cls, width, slice);
+
+    // Streaming equivalence (split in 2 chunks)
+    const h = new Cls();
+    const mid = len >> 1;
+    assert.strictEqual(h.update(slice.subarray(0, mid)), h, 'update chainable');
+    assert.strictEqual(h.update(slice.subarray(mid)), h, 'update chainable');
+    assert.strictEqual(h.digest().toString('hex'), expectedHex);
+    assert.strictEqual(h.digestHex(), expectedHex);
+    assert.strictEqual(h.digestInt().toString(16).padStart(width * 2, '0'), expectedHex);
+    // Repeated digest must not mutate state
+    assert.strictEqual(h.digestHex(), expectedHex);
+  }
+}
+
+console.log('v2.2 - all binary input types and non-zero byteOffset');
+{
+  const raw = new ArrayBuffer(48);
+  const fullU8 = new Uint8Array(raw);
+  for (let i = 0; i < fullU8.length; i++) fullU8[i] = (i * 7 + 3) & 0xff;
+
+  const subBuf = Buffer.from(raw, 8, 32);
+  const subU8 = new Uint8Array(raw, 8, 32);
+  const subI32 = new Int32Array(raw, 8, 8);
+  const subF64 = new Float64Array(raw, 8, 4);
+  const subU64 = new BigUint64Array(raw, 8, 4);
+  const subDv = new DataView(raw, 8, 32);
+
+  const ab32 = new ArrayBuffer(32);
+  new Uint8Array(ab32).set(subU8);
+  const sab32 = new SharedArrayBuffer(32);
+  new Uint8Array(sab32).set(subU8);
+
+  for (const { name, Cls } of ALL_ALGOS) {
+    const ref = Cls.hashHex(subBuf);
+    for (const [label, val] of [
+      ['Uint8Array(offset)', subU8],
+      ['Int32Array(offset)', subI32],
+      ['Float64Array(offset)', subF64],
+      ['BigUint64Array(offset)', subU64],
+      ['DataView(offset)', subDv],
+      ['ArrayBuffer', ab32],
+      ['SharedArrayBuffer', sab32]
+    ]) {
+      assert.strictEqual(Cls.hashHex(val), ref, `${name} ${label} one-shot`);
+      assert.strictEqual(new Cls().update(val).digestHex(), ref, `${name} ${label} streaming`);
+    }
+    // Empty views/buffers
+    const emptyRef = Cls.hashHex(Buffer.alloc(0));
+    assert.strictEqual(Cls.hashHex(new Uint8Array(0)), emptyRef);
+    assert.strictEqual(Cls.hashHex(new ArrayBuffer(0)), emptyRef);
+    assert.strictEqual(Cls.hashHex(new SharedArrayBuffer(0)), emptyRef);
+    assert.strictEqual(Cls.hashHex(new DataView(new ArrayBuffer(0))), emptyRef);
+  }
+}
+
+console.log('v2.2 - UTF-8 strings (empty, short, medium, long > 65536, multibyte, surrogates)');
+{
+  const testStrings = [
+    '',
+    'a',
+    'a'.repeat(31),
+    'a'.repeat(32),
+    'a'.repeat(240),
+    'a'.repeat(241),
+    'a'.repeat(4096),
+    'a'.repeat(65536),
+    'a'.repeat(65537),
+    'a'.repeat(131072),
+    'café résumé naïve über façade',
+    '日本語のテスト文字列🔥🚀✨🎉',
+    '日'.repeat(20) + '🚀'.repeat(20),
+    'あ'.repeat(30000), // > 65536 UTF-8 bytes inside medium tier (30000 <= 65536 units, 90000 UTF-8 bytes)
+    'hi\uD800there\uDFFFend', // unpaired surrogates -> U+FFFD matching Buffer.from(..., 'utf8')
+    'z'.repeat(70000) + '🚀\uD800'
+  ];
+
+  for (const str of testStrings) {
+    const refBuf = Buffer.from(str, 'utf8');
+    for (const { name, Cls, width } of ALL_ALGOS) {
+      const expected = Cls.hashHex(refBuf);
+      assert.strictEqual(Cls.hashHex(str), expected, `${name} hashHex(str len=${str.length})`);
+      assert.strictEqual(Cls.hash(str).toString('hex'), expected, `${name} hash(str len=${str.length})`);
+      assert.strictEqual(
+        Cls.hashInt(str).toString(16).padStart(width * 2, '0'),
+        expected,
+        `${name} hashInt(str len=${str.length})`
+      );
+      assert.strictEqual(new Cls().update(str).digestHex(), expected, `${name} stream(str len=${str.length})`);
+    }
+  }
+}
+
+console.log('v2.2 - seeds, secrets, withSeed, withSecret, withSecretAndSeed, and immutability');
+{
+  // Seeded XXHash32
+  assert.strictEqual(XXHash32.withSeed(0), XXHash32.withSeed(0n));
+  assert.strictEqual(XXHash32.withSeed(0), XXHash32.withSeed());
+  assert.strictEqual(XXHash32.withSeed(0), XXHash32.withSeed(Buffer.alloc(4)));
+
+  const s32Num = 0xdeadbeef;
+  const s32Buf = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
+  const b32a = XXHash32.withSeed(s32Num);
+  const b32b = XXHash32.withSeed(BigInt(s32Num));
+  const b32c = XXHash32.withSeed(s32Buf);
+  const b32d = XXHash32.withSeed(new DataView(s32Buf.buffer, s32Buf.byteOffset, 4));
+  for (const inp of [Buffer.from('hello'), 'hello', 'x'.repeat(100), 'y'.repeat(70000)]) {
+    const h = b32a.hashHex(inp);
+    assert.strictEqual(b32b.hashHex(inp), h);
+    assert.strictEqual(b32c.hashHex(inp), h);
+    assert.strictEqual(b32d.hashHex(inp), h);
+    assert.strictEqual(b32a.hash(inp).toString('hex'), h);
+    assert.strictEqual(b32a.hashInt(inp).toString(16).padStart(8, '0'), h);
+    assert.strictEqual(b32a.createHasher().update(inp).digestHex(), h);
+    assert.strictEqual(new XXHash32(s32Num).update(inp).digestHex(), h);
+  }
+
+  // Seeded XXHash64
+  assert.strictEqual(XXHash64.withSeed(0), XXHash64.withSeed(0n));
+  const s64Big = 0x9e3779b185ebca8dn;
+  const b64a = XXHash64.withSeed(s64Big);
+  const b64b = XXHash64.withSeed(big_seed);
+  for (const inp of [Buffer.from('hello'), 'hello', 'x'.repeat(300), 'y'.repeat(70000)]) {
+    const h = b64a.hashHex(inp);
+    assert.strictEqual(b64b.hashHex(inp), h);
+    assert.strictEqual(b64a.createHasher().update(inp).digestHex(), h);
+    assert.strictEqual(new XXHash64(s64Big).update(inp).digestHex(), h);
+  }
+  // 4-byte binary seed widened to 64-bit matches number seed
+  assert.strictEqual(XXHash64.withSeed(buf_seed).hashHex('test'), XXHash64.withSeed(seed).hashHex('test'));
+
+  // XXHash3 & XXHash128: withSeed (lazy 192B secret boundary <= 240 vs > 240), withSecret, withSecretAndSeed
+  for (const Cls of [XXHash3, XXHash128]) {
+    assert.strictEqual(Cls.withSeed(0), Cls.withSeed(0n));
+    assert.strictEqual(Cls.withSeed(0), Cls.withSeed());
+
+    // Fresh withSeed: first short (<=240, no derived secret yet), then long (>240, triggers lazy derivation), then short again
+    const ws = Cls.withSeed(s64Big);
+    for (const inp of [
+      Buffer.alloc(0),
+      Buffer.alloc(32, 1),
+      Buffer.alloc(240, 2),
+      Buffer.alloc(241, 3),
+      Buffer.alloc(2048, 4),
+      'short',
+      'm'.repeat(100),
+      'm'.repeat(300),
+      'L'.repeat(70000)
+    ]) {
+      const expected = new Cls(big_seed).update(inp).digestHex();
+      assert.strictEqual(ws.hashHex(inp), expected);
+      assert.strictEqual(ws.hash(inp).toString('hex'), expected);
+      assert.strictEqual(ws.hashInt(inp).toString(16).padStart(Cls.byteLength * 2, '0'), expected);
+      assert.strictEqual(ws.hashInto, undefined);
+      assert.strictEqual(ws.createHasher().update(inp).digestHex(), expected);
+    }
+
+    // withSecret + caller mutation immutability
+    const mutableSecret = Buffer.from(secret);
+    const wsec = Cls.withSecret(mutableSecret);
+    const hSec = new Cls(mutableSecret);
+    const beforeShort = wsec.hashHex(sanityBuffer.subarray(0, 32));
+    const beforeLong = wsec.hashHex(sanityBuffer.subarray(0, 2048));
+    // Mutate caller's buffer AFTER creation -> digests must NOT change!
+    mutableSecret.fill(0xff);
+    assert.strictEqual(wsec.hashHex(sanityBuffer.subarray(0, 32)), beforeShort);
+    assert.strictEqual(wsec.hashHex(sanityBuffer.subarray(0, 2048)), beforeLong);
+    assert.strictEqual(hSec.reset().update(sanityBuffer.subarray(0, 2048)).digestHex(), beforeLong);
+    assert.strictEqual(wsec.createHasher().update(sanityBuffer.subarray(0, 2048)).digestHex(), beforeLong);
+    for (const str of ['short', 'm'.repeat(100), 'm'.repeat(300), 'L'.repeat(70000)]) {
+      assert.strictEqual(wsec.hashHex(str), wsec.hashHex(Buffer.from(str)));
+      assert.strictEqual(wsec.createHasher().update(str).digestHex(), wsec.hashHex(str));
+    }
+
+    // withSecretAndSeed (including seed = 0n and non-zero seed!)
+    for (const testSeed of [0n, 42n, s64Big]) {
+      const secCopy = Buffer.from(secret);
+      const wss = Cls.withSecretAndSeed(secCopy, testSeed);
+      secCopy.fill(0x00); // immutability check
+
+      // Contract: <= 240 B matches withSeed(testSeed); > 240 B matches withSecret(secret)
+      const shortBuf = sanityBuffer.subarray(0, 240);
+      const longBuf = sanityBuffer.subarray(0, 241);
+      const shortStr = 's'.repeat(240);
+      const longStr = 's'.repeat(241);
+      const veryLongStr = 'v'.repeat(70000);
+
+      assert.strictEqual(wss.hashHex(shortBuf), Cls.withSeed(testSeed).hashHex(shortBuf));
+      assert.strictEqual(wss.hashHex(longBuf), Cls.withSecret(secret).hashHex(longBuf));
+      assert.strictEqual(wss.hashHex(shortStr), Cls.withSeed(testSeed).hashHex(shortStr));
+      assert.strictEqual(wss.hashHex(longStr), Cls.withSecret(secret).hashHex(longStr));
+      assert.strictEqual(wss.hashHex(veryLongStr), Cls.withSecret(secret).hashHex(veryLongStr));
+
+      // Streaming withSecretAndSeed matches one-shot across <= 240 and > 240
+      const sh = wss.createHasher();
+      assert.strictEqual(sh.update(shortBuf).digestHex(), wss.hashHex(shortBuf));
+      sh.reset();
+      assert.strictEqual(sh.update(longBuf.subarray(0, 100)).update(longBuf.subarray(100)).digestHex(), wss.hashHex(longBuf));
+      // Clone of secretAndSeed hasher
+      const sh2 = sh.clone();
+      sh.update('extra1');
+      sh2.update('extra2');
+      assert.notStrictEqual(sh.digestHex(), sh2.digestHex());
+    }
+  }
+}
+
+console.log('v2.2 - strictly 1-arg Array.prototype.map safety');
+{
+  const items = ['alpha', 'beta', Buffer.from('gamma')];
+  for (const { Cls } of ALL_ALGOS) {
+    assert.deepStrictEqual(items.map(Cls.hashHex), items.map((x) => Cls.hashHex(x)));
+    assert.deepStrictEqual(items.map(Cls.hashInt), items.map((x) => Cls.hashInt(x)));
+    assert.deepStrictEqual(
+      items.map(Cls.hash).map((b) => b.toString('hex')),
+      items.map((x) => Cls.hashHex(x))
+    );
+    const bound = Cls.withSeed(7);
+    assert.deepStrictEqual(items.map(bound.hashHex), items.map((x) => bound.hashHex(x)));
+    assert.deepStrictEqual(items.map(bound.hashInt), items.map((x) => bound.hashInt(x)));
+    assert.deepStrictEqual(
+      items.map(bound.hash).map((b) => b.toString('hex')),
+      items.map((x) => bound.hashHex(x))
+    );
+  }
+}
+
+console.log('v2.2 - clone() independence & reset() chaining');
+for (const { Cls, hasSecret } of ALL_ALGOS) {
+  const configs = [
+    () => new Cls(),
+    () => new Cls(42),
+    ...(hasSecret ? [() => new Cls(secret), () => Cls.withSecretAndSeed(secret, 99n).createHasher()] : [])
+  ];
+  for (const make of configs) {
+    const h1 = make().update('prefix-').update(Buffer.alloc(300, 0x11));
+    const h2 = h1.clone();
+    assert.ok(h2 instanceof Cls);
+    assert.strictEqual(h1.digestHex(), h2.digestHex());
+
+    h1.update('branch-A');
+    h2.update('branch-B');
+    assert.notStrictEqual(h1.digestHex(), h2.digestHex());
+
+    // Reset h1 and verify it matches fresh hasher
+    assert.strictEqual(h1.reset(), h1);
+    assert.strictEqual(h1.update('fresh').digestHex(), make().update('fresh').digestHex());
+  }
+}
+
+console.log('v2.2 - security hardening (#private, Buffer transfer, detached buffers, bad args)');
+{
+  for (const { Cls } of ALL_ALGOS) {
+    const h = new Cls();
+    assert.deepStrictEqual(Object.getOwnPropertySymbols(h), []);
+    assert.deepStrictEqual(Object.getOwnPropertyNames(h), []);
+  }
+
+  // Buffer transfer safety: on Node 22+, Buffer.allocUnsafe's pool cannot be transferred,
+  // and copying via new Uint8Array(digest) yields an independent transferable ArrayBuffer on all Node versions.
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
+  if (typeof structuredClone === 'function') {
+    const pooled1 = XXHash3.hash('hello');
+    const pooled2 = new XXHash3().update('hello').digest();
+    if (nodeMajor >= 22) {
+      assert.throws(
+        () => structuredClone(pooled1.buffer, { transfer: [pooled1.buffer] }),
+        (err) => err && (err.name === 'DataCloneError' || /transfer/i.test(err.message))
+      );
+      assert.throws(
+        () => structuredClone(pooled2.buffer, { transfer: [pooled2.buffer] }),
+        (err) => err && (err.name === 'DataCloneError' || /transfer/i.test(err.message))
+      );
+    }
+
+    const transferable = new Uint8Array(pooled1);
+    const expectedHex = pooled1.toString('hex');
+    const clonedBuf = structuredClone(transferable.buffer, { transfer: [transferable.buffer] });
+    assert.strictEqual(transferable.byteLength, 0); // detached after transfer
+    assert.strictEqual(Buffer.from(clonedBuf).toString('hex'), expectedHex);
+
+    // Detached ArrayBuffer and Uint8Array hash as 0 bytes without crashing
+    const ab = new ArrayBuffer(32);
+    const u8 = new Uint8Array(ab);
+    structuredClone(ab, { transfer: [ab] });
+    assert.strictEqual(ab.byteLength, 0);
+    assert.strictEqual(XXHash3.hashHex(ab), XXHash3.hashHex(Buffer.alloc(0)));
+    assert.strictEqual(XXHash3.hashHex(u8), XXHash3.hashHex(Buffer.alloc(0)));
+    assert.strictEqual(new XXHash3().update(u8).digestHex(), XXHash3.hashHex(Buffer.alloc(0)));
+  }
+
+  // Invalid inputs & seeds & secrets (including revoked/trapped Proxies)
+  const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const trappedProxy = new Proxy({}, {
+    getPrototypeOf() {
+      throw new Error('should-not-invoke-getPrototypeOf');
+    }
+  });
+  for (const bad of [null, undefined, 123, {}, [], true, Symbol('x'), revokedProxy, trappedProxy]) {
+    assert.throws(() => XXHash3.hash(bad), TypeError);
+    assert.throws(() => XXHash3.hashInt(bad), TypeError);
+    assert.throws(() => XXHash3.hashHex(bad), TypeError);
+    assert.throws(() => new XXHash3().update(bad), TypeError);
+  }
+
+  // Bad seeds
+  assert.throws(() => new XXHash32(-1), RangeError);
+  assert.throws(() => new XXHash32(0x100000000), RangeError);
+  assert.throws(() => new XXHash32(1.5), RangeError);
+  assert.throws(() => new XXHash32(NaN), RangeError);
+  assert.throws(() => new XXHash32(Buffer.alloc(3)), RangeError);
+  assert.throws(() => new XXHash32(Buffer.alloc(8)), RangeError);
+  assert.throws(() => new XXHash32('1234'), TypeError);
+
+  assert.throws(() => new XXHash64(-1), RangeError);
+  assert.throws(() => new XXHash64(-1n), RangeError);
+  assert.throws(() => new XXHash64(1n << 64n), RangeError);
+  assert.throws(() => new XXHash64(Number.MAX_SAFE_INTEGER + 1), RangeError);
+  assert.throws(() => new XXHash64(Buffer.alloc(5)), RangeError);
+  assert.throws(() => new XXHash64('seed'), TypeError);
+
+  assert.throws(() => new XXHash3(Buffer.alloc(135)), RangeError);
+  assert.throws(() => XXHash3.withSecret(Buffer.alloc(135)), RangeError);
+  assert.throws(() => XXHash3.withSecret('not-binary'), TypeError);
+  assert.throws(() => XXHash128.withSecretAndSeed(Buffer.alloc(100), 1n), RangeError);
+
+  // Module reload (require.cache eviction) isolation
+  {
+    const modPath = require.resolve('./xxhash-addon');
+    const saved = require.cache[modPath];
+    const mediumStr = 'm'.repeat(100);
+    const longStr = 'g'.repeat(10000);
+    const refMedium = XXHash3.hashHex(Buffer.from(mediumStr));
+    const refLong = XXHash3.hashHex(Buffer.from(longStr));
+    assert.strictEqual(XXHash3.hashHex(longStr), refLong);
+    delete require.cache[modPath];
+    const reloaded = require('./xxhash-addon');
+    require.cache[modPath] = saved;
+    assert.strictEqual(XXHash3.hashHex(mediumStr), refMedium);
+    assert.strictEqual(XXHash3.hashHex(longStr), refLong);
+    assert.strictEqual(reloaded.XXHash3.hashHex(mediumStr), refMedium);
+    assert.strictEqual(reloaded.XXHash3.hashHex(longStr), refLong);
+  }
+}
+
+console.log('v2.2 - cross-realm node:vm inputs');
+{
+  const vmU8 = vm.runInNewContext('new Uint8Array([10, 20, 30, 40])');
+  const vmAb = vm.runInNewContext('const b = new ArrayBuffer(4); new Uint8Array(b).set([10, 20, 30, 40]); b');
+  const vmSab = vm.runInNewContext('const b = new SharedArrayBuffer(4); new Uint8Array(b).set([10, 20, 30, 40]); b');
+  const ref = XXHash3.hashHex(Buffer.from([10, 20, 30, 40]));
+  assert.strictEqual(XXHash3.hashHex(vmU8), ref);
+  assert.strictEqual(XXHash3.hashHex(vmAb), ref);
+  assert.strictEqual(XXHash3.hashHex(vmSab), ref);
+  assert.strictEqual(new XXHash3().update(vmSab).digestHex(), ref);
+  assert.strictEqual(XXHash32.withSeed(vmSab).hashHex('x'), XXHash32.withSeed(Buffer.from([10, 20, 30, 40])).hashHex('x'));
+}
+
+console.log('v2.2 - GC stress');
+{
+  const expected = XXHash3.withSecret(secret).hashHex('gc-stress-payload');
+  for (let i = 0; i < 200; i++) {
+    const h = new XXHash3(secret).update('gc-stress-').update('payload');
+    assert.strictEqual(h.digestHex(), expected);
+    if (i % 50 === 0 && typeof global.gc === 'function') {
+      global.gc();
+    }
+  }
+  if (typeof global.gc === 'function') {
+    global.gc();
+  }
+}
+
+async function runAsyncTests() {
+  console.log('v2.2 - hashStream / hashStreamInt / hashStreamHex (Readable, Web ReadableStream, AsyncIterable, Iterable)');
+  const chunks = [Buffer.from('hello '), 'world ', new Uint8Array([33, 63]), ' 🚀'];
+  const joined = Buffer.concat(chunks.map((c) => (typeof c === 'string' ? Buffer.from(c) : Buffer.from(c))));
+
+  for (const { name, Cls, width } of ALL_ALGOS) {
+    const expected = Cls.hashHex(joined);
+    const expectedInt = Cls.hashInt(joined);
+
+    // Node Readable (Buffer chunks)
+    const r1 = Readable.from(chunks.map((c) => (typeof c === 'string' ? Buffer.from(c) : Buffer.from(c))));
+    assert.strictEqual((await Cls.hashStream(r1)).toString('hex'), expected, `${name} Readable buf`);
+
+    // Node Readable with setEncoding('utf8')
+    const rStr = Readable.from([joined]);
+    rStr.setEncoding('utf8');
+    assert.strictEqual(await Cls.hashStreamHex(rStr), expected, `${name} Readable utf8`);
+
+    // Node PassThrough async push
+    const pt = new PassThrough();
+    const pPt = Cls.hashStreamInt(pt);
+    pt.write(joined.subarray(0, 5));
+    pt.end(joined.subarray(5));
+    assert.strictEqual(await pPt, expectedInt, `${name} PassThrough`);
+
+    // Empty Readable
+    assert.strictEqual(await Cls.hashStreamHex(Readable.from([])), Cls.hashHex(Buffer.alloc(0)));
+
+    // Sync Iterable (array & generator)
+    assert.strictEqual(await Cls.hashStreamHex(chunks), expected, `${name} sync array`);
+    function* gen() {
+      for (const c of chunks) yield c;
+    }
+    assert.strictEqual(await Cls.hashStreamHex(gen()), expected, `${name} sync generator`);
+
+    // AsyncIterable
+    async function* asyncGen() {
+      for (const c of chunks) {
+        await Promise.resolve();
+        yield c;
+      }
+    }
+    assert.strictEqual(await Cls.hashStreamHex(asyncGen()), expected, `${name} async generator`);
+
+    // Web ReadableStream (Node 18+ global or stream/web)
+    const WebRS = typeof ReadableStream === 'function' ? ReadableStream : require('stream/web').ReadableStream;
+    const webStream = new WebRS({
+      start(controller) {
+        for (const c of chunks) controller.enqueue(c);
+        controller.close();
+      }
+    });
+    assert.strictEqual(await Cls.hashStreamHex(webStream), expected, `${name} Web ReadableStream`);
+
+    // Bound facade hashStream*
+    const bound = Cls.withSeed(77);
+    assert.strictEqual(await bound.hashStreamHex(chunks), bound.hashHex(joined));
+    assert.strictEqual((await bound.hashStream(Readable.from([joined]))).toString('hex'), bound.hashHex(joined));
+    assert.strictEqual(
+      (await bound.hashStreamInt(asyncGen())).toString(16).padStart(width * 2, '0'),
+      bound.hashHex(joined)
+    );
+  }
+
+  // Stream error handling & rejections
+  for (const rejected of [
+    'not-a-stream',
+    Buffer.from('not-a-stream'),
+    new Uint8Array([1, 2, 3]),
+    new ArrayBuffer(8),
+    new SharedArrayBuffer(8),
+    null,
+    undefined,
+    42
+  ]) {
+    await assert.rejects(() => XXHash3.hashStream(rejected), TypeError);
+  }
+
+  // Errored Readable stream
+  const errStream = new Readable({
+    read() {
+      this.destroy(new Error('stream-boom'));
+    }
+  });
+  await assert.rejects(() => XXHash3.hashStream(errStream), /stream-boom/);
+
+  // Prematurely destroyed Readable without error (both in-flight and already-closed)
+  const closedStream = new PassThrough();
+  const pClosed = XXHash3.hashStream(closedStream);
+  closedStream.destroy();
+  await assert.rejects(() => pClosed, /closed prematurely/i);
+
+  const alreadyDestroyed = new PassThrough();
+  alreadyDestroyed.destroy();
+  await new Promise((r) => alreadyDestroyed.once('close', r));
+  await assert.rejects(() => XXHash3.hashStream(alreadyDestroyed), /closed prematurely/i);
+
+  // Synchronously emitting stream on .on('data')
+  const { EventEmitter } = require('events');
+  const syncStream = new EventEmitter();
+  syncStream.read = () => null;
+  const origSyncOn = syncStream.on.bind(syncStream);
+  syncStream.on = (ev, fn) => {
+    origSyncOn(ev, fn);
+    if (ev === 'data') {
+      syncStream.emit('data', Buffer.from('sync-data'));
+      syncStream.emit('end');
+    }
+    return syncStream;
+  };
+  assert.strictEqual(await XXHash3.hashStreamHex(syncStream), XXHash3.hashHex('sync-data'));
+
+  // Invalid chunk inside stream: destroys stream and avoids unhandled late 'error'
+  await assert.rejects(() => XXHash3.hashStream([12345]), TypeError);
+  const badObjStream = Readable.from([{ not: 'hashable' }], { objectMode: true });
+  await assert.rejects(() => XXHash3.hashStream(badObjStream), TypeError);
+
+  let streamDestroyed = false;
+  let pushedOnce = false;
+  const lateErrStream = new Readable({
+    objectMode: true,
+    read() {
+      if (!pushedOnce) {
+        pushedOnce = true;
+        this.push(12345);
+      }
+    },
+    destroy(err, cb) {
+      streamDestroyed = true;
+      cb(err);
+    }
+  });
+  await assert.rejects(() => XXHash3.hashStream(lateErrStream), TypeError);
+  assert.strictEqual(streamDestroyed, true);
+  await new Promise((r) => setImmediate(r));
+
+  console.log('v2.2 - 8-worker worker_threads concurrency stress');
+  const addonPath = require.resolve('./xxhash-addon');
+  const workerCode = `
+    const { parentPort, workerData } = require('worker_threads');
+    const { XXHash32, XXHash64, XXHash3, XXHash128 } = require(workerData.addonPath);
+    const buf = Buffer.alloc(4096, workerData.id + 1);
+    const sec = Buffer.alloc(192, workerData.id + 10);
+    const seeded = XXHash3.withSeed(BigInt(workerData.id + 1));
+    const withSec = XXHash128.withSecret(sec);
+    for (let i = 0; i < 200; i++) {
+      const a = XXHash32.hashInt(buf);
+      const b = XXHash64.hashHex('worker-' + workerData.id + '-' + i);
+      const c = seeded.hashHex(buf);
+      const d = withSec.hashHex(buf);
+      const h = new XXHash3(sec).update(buf.subarray(0, 1000)).update(buf.subarray(1000));
+      const e = h.clone().digestHex();
+      if (typeof a !== 'number' || b.length !== 16 || c.length !== 16 || d.length !== 32 || e.length !== 16) {
+        throw new Error('Unexpected digest in worker');
+      }
+    }
+    parentPort.postMessage({ ok: true, id: workerData.id });
+  `;
+
+  const results = await Promise.all(
+    Array.from({ length: 8 }, (_, id) =>
+      new Promise((resolve, reject) => {
+        const w = new Worker(workerCode, { eval: true, workerData: { id, addonPath } });
+        w.on('message', resolve);
+        w.on('error', reject);
+        w.on('exit', (code) => {
+          if (code !== 0) reject(new Error(`Worker ${id} exited with code ${code}`));
+        });
+      })
+    )
+  );
+  assert.strictEqual(results.length, 8);
+  assert.ok(results.every((r) => r.ok));
+}
+
+runAsyncTests()
+  .then(() => {
+    console.log('\nAll tests passed.');
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
