@@ -57,43 +57,6 @@ static inline bool addon_extract_out_buf(napi_env env, napi_value out_val,
   return false;
 }
 
-/* Extracts a long JS string directly into a newly malloc'd UTF-8 buffer (caller frees). */
-bool addon_extract_long_string(napi_env env, napi_value str_val,
-                               uint8_t **out_heap, size_t *out_len);
-
-/* Validates and returns pointer to prefix `[0, byte_len)` of a JS scratch Buffer. */
-static inline bool addon_extract_slice(napi_env env, napi_value buf_val,
-                                       napi_value len_val,
-                                       const uint8_t **out_ptr, size_t *out_len) {
-  bool is_buf = false;
-  void *raw = NULL;
-  size_t cap = 0;
-  uint32_t byte_len = 0;
-
-  if (ADDON_UNLIKELY(napi_is_buffer(env, buf_val, &is_buf) != napi_ok || !is_buf ||
-                     napi_get_buffer_info(env, buf_val, &raw, &cap) != napi_ok ||
-                     napi_get_value_uint32(env, len_val, &byte_len) != napi_ok)) {
-    napi_throw_type_error(env, NULL, "Invalid scratch buffer or byte length");
-    return false;
-  }
-  if (ADDON_UNLIKELY((size_t)byte_len > cap)) {
-    napi_throw_range_error(env, NULL, "Scratch byte length out of bounds");
-    return false;
-  }
-  if (byte_len == 0u) {
-    *out_ptr = (const uint8_t *)"";
-    *out_len = 0u;
-    return true;
-  }
-  if (ADDON_UNLIKELY(raw == NULL)) {
-    napi_throw_type_error(env, NULL, "Scratch buffer has null backing store");
-    return false;
-  }
-  *out_ptr = (const uint8_t *)raw;
-  *out_len = (size_t)byte_len;
-  return true;
-}
-
 /* Extracts a validated private ArrayBuffer backing a streaming state struct. */
 static inline bool addon_extract_state_ab(napi_env env, napi_value val,
                                           size_t min_size, void **out_ptr) {

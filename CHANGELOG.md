@@ -3,7 +3,7 @@
 - Rewrite native layer in pure C99 targeting Node-API v8 (`NAPI_VERSION=8`) with `XXH_INLINE_ALL`, `-O3 -flto -fvisibility=hidden`, and hybrid inline (`<= 240 B`) + x86 AVX2/AVX-512 runtime dispatch (`> 240 B`).
 - Eliminate `napi_wrap` / `napi_unwrap` / native finalizers on streaming hashers by storing states in private `#state` `ArrayBuffer`s (64-byte aligned for `XXH3_state_t`).
 - Eliminate `napi_create_buffer` per-call overhead (~250 ns) via Node's `Buffer.allocUnsafe()` slab pool for `hash()` / `digest()`, plus `hashInt()` / `hashHex()` / `digestInt()` / `digestHex()`.
-- Add 3-tier UTF-8 string hashing (C stack buffer `<= 31` units, growable module-private scratch `Buffer` `32..65536` units, direct C UTF-8 extraction `> 65536` units) and register-staged `XXH32`/`XXH64` streaming updates.
+- Add register-staged `XXH32`/`XXH64` streaming updates and standard UTF-8 string encoding (`Buffer.from(input, 'utf8')`) feeding the zero-copy binary native path.
 - Add fast direct `'data'` listener path for Node.js `Readable` streams in `hashStream*()`.
 - Standardize all 8 release prebuilds and CI benchmarks on Clang (`manylinux_2_28` Clang+LLD, Alpine musl Clang+LLD, macOS Apple Clang, Windows ClangCL) while upgrading MSVC fallback to `/Ob3 /GL /LTCG /MT /Brepro`.
 

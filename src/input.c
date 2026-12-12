@@ -80,33 +80,3 @@ bool addon_extract_secret(napi_env env, napi_value val,
   }
   return true;
 }
-
-ADDON_NOINLINE bool addon_extract_long_string(napi_env env, napi_value str_val,
-                                              uint8_t **out_heap, size_t *out_len) {
-  size_t utf8_len = 0;
-  size_t written = 0;
-  uint8_t *buf;
-
-  if (napi_get_value_string_utf8(env, str_val, NULL, 0u, &utf8_len) != napi_ok) {
-    napi_throw_type_error(env, NULL, "Expected a string");
-    return false;
-  }
-  if (utf8_len == 0u) {
-    *out_heap = NULL;
-    *out_len = 0u;
-    return true;
-  }
-  buf = (uint8_t *)malloc(utf8_len + 1u);
-  if (buf == NULL) {
-    napi_throw_error(env, NULL, "Out of memory encoding UTF-8 string");
-    return false;
-  }
-  if (napi_get_value_string_utf8(env, str_val, (char *)buf, utf8_len + 1u, &written) != napi_ok) {
-    free(buf);
-    napi_throw_error(env, NULL, "Failed to encode UTF-8 string");
-    return false;
-  }
-  *out_heap = buf;
-  *out_len = written;
-  return true;
-}

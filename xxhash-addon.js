@@ -9,9 +9,6 @@ const STATE_SIZE_32 = binding.stateSizes.xxh32;
 const STATE_SIZE_64 = binding.stateSizes.xxh64;
 const STATE_SIZE_3 = binding.stateSizes.xxh3;
 
-const STR_SHORT_MAX = 31;
-const STR_SCRATCH_MAX_UNITS = 65536;
-const STR_SCRATCH_MAX_BYTES = STR_SCRATCH_MAX_UNITS * 3;
 const XXH3_MIDSIZE_MAX = 240;
 const XXH3_SECRET_SIZE_MIN = 136;
 
@@ -19,36 +16,17 @@ const MAX_U32 = 0xffffffff;
 const MAX_U64 = 0xffffffffffffffffn;
 const MAX_SAFE_INT = Number.MAX_SAFE_INTEGER;
 
-// ── Module-private growable UTF-8 scratch Buffer (passed directly to C; never exposed) ──
-let strScratchCap = 4096;
-let strScratch = Buffer.allocUnsafeSlow(strScratchCap);
-const HAS_UTF8_WRITE = typeof strScratch.utf8Write === 'function';
-
-function growStrScratch(needed) {
-  let next = strScratchCap;
-  while (next < needed && next < STR_SCRATCH_MAX_BYTES) {
-    next *= 2;
-  }
-  if (next > STR_SCRATCH_MAX_BYTES) {
-    next = STR_SCRATCH_MAX_BYTES;
-  }
-  const nextBuf = Buffer.allocUnsafeSlow(next);
-  strScratch = nextBuf;
-  strScratchCap = next;
-}
-
-function encodeToScratch(str) {
-  const maxBytes = str.length * 3;
-  if (maxBytes > strScratchCap) {
-    growStrScratch(maxBytes);
-  }
-  return HAS_UTF8_WRITE
-    ? strScratch.utf8Write(str, 0, strScratchCap)
-    : strScratch.write(str, 0, strScratchCap, 'utf8');
-}
-
-function normalizeNonView(input) {
+function normalizeInput(input) {
+  if (ArrayBuffer.isView(input)) return input;
+  if (typeof input === 'string') return Buffer.from(input, 'utf8');
   return isSharedArrayBuffer(input) ? new Uint8Array(input) : input;
+}
+
+function binaryByteLength(bin) {
+  if (ArrayBuffer.isView(bin) || isAnyArrayBuffer(bin)) {
+    return bin.byteLength;
+  }
+  return -1;
 }
 
 function noop() {}
@@ -320,15 +298,8 @@ function consumeStream(hasher, stream) {
 
 const {
   xxh32HashInt, xxh32HashHex, xxh32HashBuf,
-  xxh32HashIntStrShort, xxh32HashHexStrShort, xxh32HashBufStrShort,
-  xxh32HashIntScratch, xxh32HashHexScratch, xxh32HashBufScratch,
-  xxh32HashIntStrLong, xxh32HashHexStrLong, xxh32HashBufStrLong,
   xxh32HashSeedInt, xxh32HashSeedHex, xxh32HashSeedBuf,
-  xxh32HashSeedIntStrShort, xxh32HashSeedHexStrShort, xxh32HashSeedBufStrShort,
-  xxh32HashSeedIntScratch, xxh32HashSeedHexScratch, xxh32HashSeedBufScratch,
-  xxh32HashSeedIntStrLong, xxh32HashSeedHexStrLong, xxh32HashSeedBufStrLong,
-  xxh32StateReset, xxh32StateUpdate, xxh32StateUpdateStrShort,
-  xxh32StateUpdateScratch, xxh32StateUpdateStrLong,
+  xxh32StateReset, xxh32StateUpdate,
   xxh32StateDigestInt, xxh32StateDigestHex, xxh32StateDigestBuf, xxh32StateClone
 } = binding;
 
@@ -354,19 +325,7 @@ class XXHash32 {
   }
 
   update(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        xxh32StateUpdateStrShort(this.#state, input);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        xxh32StateUpdateScratch(this.#state, strScratch, n);
-      } else {
-        xxh32StateUpdateStrLong(this.#state, input);
-      }
-    } else {
-      xxh32StateUpdate(this.#state, ArrayBuffer.isView(input) ? input : normalizeNonView(input));
-    }
+    xxh32StateUpdate(this.#state, normalizeInput(input));
     return this;
   }
 
@@ -401,46 +360,16 @@ class XXHash32 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(4);
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        xxh32HashBufStrShort(input, buf);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        xxh32HashBufScratch(strScratch, n, buf);
-      } else {
-        xxh32HashBufStrLong(input, buf);
-      }
-      return buf;
-    }
-    xxh32HashBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), buf);
+    xxh32HashBuf(normalizeInput(input), buf);
     return buf;
   }
 
   static hashInt(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh32HashIntStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh32HashIntScratch(strScratch, n);
-      }
-      return xxh32HashIntStrLong(input);
-    }
-    return xxh32HashInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh32HashInt(normalizeInput(input));
   }
 
   static hashHex(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh32HashHexStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh32HashHexScratch(strScratch, n);
-      }
-      return xxh32HashHexStrLong(input);
-    }
-    return xxh32HashHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh32HashHex(normalizeInput(input));
   }
 
   static hashStream(stream) {
@@ -466,44 +395,14 @@ class XXHash32 {
       byteLength: 4,
       hash(input) {
         const buf = Buffer.allocUnsafe(4);
-        if (typeof input === 'string') {
-          const len = input.length;
-          if (len <= STR_SHORT_MAX) {
-            xxh32HashSeedBufStrShort(input, s, buf);
-          } else if (len <= STR_SCRATCH_MAX_UNITS) {
-            const n = encodeToScratch(input);
-            xxh32HashSeedBufScratch(strScratch, n, s, buf);
-          } else {
-            xxh32HashSeedBufStrLong(input, s, buf);
-          }
-          return buf;
-        }
-        xxh32HashSeedBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), s, buf);
+        xxh32HashSeedBuf(normalizeInput(input), s, buf);
         return buf;
       },
       hashInt(input) {
-        if (typeof input === 'string') {
-          const len = input.length;
-          if (len <= STR_SHORT_MAX) return xxh32HashSeedIntStrShort(input, s);
-          if (len <= STR_SCRATCH_MAX_UNITS) {
-            const n = encodeToScratch(input);
-            return xxh32HashSeedIntScratch(strScratch, n, s);
-          }
-          return xxh32HashSeedIntStrLong(input, s);
-        }
-        return xxh32HashSeedInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input), s);
+        return xxh32HashSeedInt(normalizeInput(input), s);
       },
       hashHex(input) {
-        if (typeof input === 'string') {
-          const len = input.length;
-          if (len <= STR_SHORT_MAX) return xxh32HashSeedHexStrShort(input, s);
-          if (len <= STR_SCRATCH_MAX_UNITS) {
-            const n = encodeToScratch(input);
-            return xxh32HashSeedHexScratch(strScratch, n, s);
-          }
-          return xxh32HashSeedHexStrLong(input, s);
-        }
-        return xxh32HashSeedHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input), s);
+        return xxh32HashSeedHex(normalizeInput(input), s);
       },
       hashStream(stream) {
         return consumeStream(new XXHash32(s), stream).then((h) => h.digest());
@@ -540,15 +439,8 @@ const XXH32_SEED0 = Object.freeze({
 
 const {
   xxh64HashInt, xxh64HashHex, xxh64HashBuf,
-  xxh64HashIntStrShort, xxh64HashHexStrShort, xxh64HashBufStrShort,
-  xxh64HashIntScratch, xxh64HashHexScratch, xxh64HashBufScratch,
-  xxh64HashIntStrLong, xxh64HashHexStrLong, xxh64HashBufStrLong,
   xxh64HashSeedInt, xxh64HashSeedHex, xxh64HashSeedBuf,
-  xxh64HashSeedIntStrShort, xxh64HashSeedHexStrShort, xxh64HashSeedBufStrShort,
-  xxh64HashSeedIntScratch, xxh64HashSeedHexScratch, xxh64HashSeedBufScratch,
-  xxh64HashSeedIntStrLong, xxh64HashSeedHexStrLong, xxh64HashSeedBufStrLong,
-  xxh64StateReset, xxh64StateUpdate, xxh64StateUpdateStrShort,
-  xxh64StateUpdateScratch, xxh64StateUpdateStrLong,
+  xxh64StateReset, xxh64StateUpdate,
   xxh64StateDigestInt, xxh64StateDigestHex, xxh64StateDigestBuf, xxh64StateClone
 } = binding;
 
@@ -574,19 +466,7 @@ class XXHash64 {
   }
 
   update(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        xxh64StateUpdateStrShort(this.#state, input);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        xxh64StateUpdateScratch(this.#state, strScratch, n);
-      } else {
-        xxh64StateUpdateStrLong(this.#state, input);
-      }
-    } else {
-      xxh64StateUpdate(this.#state, ArrayBuffer.isView(input) ? input : normalizeNonView(input));
-    }
+    xxh64StateUpdate(this.#state, normalizeInput(input));
     return this;
   }
 
@@ -621,46 +501,16 @@ class XXHash64 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(8);
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        xxh64HashBufStrShort(input, buf);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        xxh64HashBufScratch(strScratch, n, buf);
-      } else {
-        xxh64HashBufStrLong(input, buf);
-      }
-      return buf;
-    }
-    xxh64HashBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), buf);
+    xxh64HashBuf(normalizeInput(input), buf);
     return buf;
   }
 
   static hashInt(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh64HashIntStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh64HashIntScratch(strScratch, n);
-      }
-      return xxh64HashIntStrLong(input);
-    }
-    return xxh64HashInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh64HashInt(normalizeInput(input));
   }
 
   static hashHex(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh64HashHexStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh64HashHexScratch(strScratch, n);
-      }
-      return xxh64HashHexStrLong(input);
-    }
-    return xxh64HashHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh64HashHex(normalizeInput(input));
   }
 
   static hashStream(stream) {
@@ -686,44 +536,14 @@ class XXHash64 {
       byteLength: 8,
       hash(input) {
         const buf = Buffer.allocUnsafe(8);
-        if (typeof input === 'string') {
-          const len = input.length;
-          if (len <= STR_SHORT_MAX) {
-            xxh64HashSeedBufStrShort(input, s, buf);
-          } else if (len <= STR_SCRATCH_MAX_UNITS) {
-            const n = encodeToScratch(input);
-            xxh64HashSeedBufScratch(strScratch, n, s, buf);
-          } else {
-            xxh64HashSeedBufStrLong(input, s, buf);
-          }
-          return buf;
-        }
-        xxh64HashSeedBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), s, buf);
+        xxh64HashSeedBuf(normalizeInput(input), s, buf);
         return buf;
       },
       hashInt(input) {
-        if (typeof input === 'string') {
-          const len = input.length;
-          if (len <= STR_SHORT_MAX) return xxh64HashSeedIntStrShort(input, s);
-          if (len <= STR_SCRATCH_MAX_UNITS) {
-            const n = encodeToScratch(input);
-            return xxh64HashSeedIntScratch(strScratch, n, s);
-          }
-          return xxh64HashSeedIntStrLong(input, s);
-        }
-        return xxh64HashSeedInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input), s);
+        return xxh64HashSeedInt(normalizeInput(input), s);
       },
       hashHex(input) {
-        if (typeof input === 'string') {
-          const len = input.length;
-          if (len <= STR_SHORT_MAX) return xxh64HashSeedHexStrShort(input, s);
-          if (len <= STR_SCRATCH_MAX_UNITS) {
-            const n = encodeToScratch(input);
-            return xxh64HashSeedHexScratch(strScratch, n, s);
-          }
-          return xxh64HashSeedHexStrLong(input, s);
-        }
-        return xxh64HashSeedHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input), s);
+        return xxh64HashSeedHex(normalizeInput(input), s);
       },
       hashStream(stream) {
         return consumeStream(new XXHash64(s), stream).then((h) => h.digest());
@@ -764,34 +584,16 @@ const {
   xxh3StateResetSecretAndSeed, xxh3StateClone,
 
   xxh3HashInt, xxh3HashHex, xxh3HashBuf,
-  xxh3HashIntStrShort, xxh3HashHexStrShort, xxh3HashBufStrShort,
-  xxh3HashIntScratch, xxh3HashHexScratch, xxh3HashBufScratch,
-  xxh3HashIntStrLong, xxh3HashHexStrLong, xxh3HashBufStrLong,
   xxh3HashSeedInt, xxh3HashSeedHex, xxh3HashSeedBuf,
-  xxh3HashSeedIntStrShort, xxh3HashSeedHexStrShort, xxh3HashSeedBufStrShort,
-  xxh3HashSeedIntScratch, xxh3HashSeedHexScratch, xxh3HashSeedBufScratch,
   xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf,
-  xxh3HashSecretIntStrShort, xxh3HashSecretHexStrShort, xxh3HashSecretBufStrShort,
-  xxh3HashSecretIntScratch, xxh3HashSecretHexScratch, xxh3HashSecretBufScratch,
-  xxh3HashSecretIntStrLong, xxh3HashSecretHexStrLong, xxh3HashSecretBufStrLong,
   xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf,
-  xxh3StateUpdate, xxh3StateUpdateStrShort, xxh3StateUpdateScratch, xxh3StateUpdateStrLong,
-  xxh3StateDigestInt, xxh3StateDigestHex, xxh3StateDigestBuf,
+  xxh3StateUpdate, xxh3StateDigestInt, xxh3StateDigestHex, xxh3StateDigestBuf,
 
   xxh128HashInt, xxh128HashHex, xxh128HashBuf,
-  xxh128HashIntStrShort, xxh128HashHexStrShort, xxh128HashBufStrShort,
-  xxh128HashIntScratch, xxh128HashHexScratch, xxh128HashBufScratch,
-  xxh128HashIntStrLong, xxh128HashHexStrLong, xxh128HashBufStrLong,
   xxh128HashSeedInt, xxh128HashSeedHex, xxh128HashSeedBuf,
-  xxh128HashSeedIntStrShort, xxh128HashSeedHexStrShort, xxh128HashSeedBufStrShort,
-  xxh128HashSeedIntScratch, xxh128HashSeedHexScratch, xxh128HashSeedBufScratch,
   xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf,
-  xxh128HashSecretIntStrShort, xxh128HashSecretHexStrShort, xxh128HashSecretBufStrShort,
-  xxh128HashSecretIntScratch, xxh128HashSecretHexScratch, xxh128HashSecretBufScratch,
-  xxh128HashSecretIntStrLong, xxh128HashSecretHexStrLong, xxh128HashSecretBufStrLong,
   xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf,
-  xxh128StateUpdate, xxh128StateUpdateStrShort, xxh128StateUpdateScratch, xxh128StateUpdateStrLong,
-  xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
+  xxh128StateUpdate, xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
 } = binding;
 
 function initXXH3State(state, mode, seed, secret) {
@@ -808,12 +610,8 @@ function initXXH3State(state, mode, seed, secret) {
 
 function makeXXH3WithSeed(
   Cls, width, seed,
-  fnSeedBinInt, fnSeedBinHex, fnSeedBinBuf,
-  fnSeedShortInt, fnSeedShortHex, fnSeedShortBuf,
-  fnSeedScratchInt, fnSeedScratchHex, fnSeedScratchBuf,
-  fnSecScratchInt, fnSecScratchHex, fnSecScratchBuf,
-  fnSecLongInt, fnSecLongHex, fnSecLongBuf,
-  fnSecSeedBinInt, fnSecSeedBinHex, fnSecSeedBinBuf
+  fnSeedInt, fnSeedHex, fnSeedBuf,
+  fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf
 ) {
   let derivedSecret = null;
   function getDerived() {
@@ -825,75 +623,29 @@ function makeXXH3WithSeed(
 
   function hash(input) {
     const buf = Buffer.allocUnsafe(width);
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        fnSeedShortBuf(input, seed, buf);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        if (n <= XXH3_MIDSIZE_MAX) fnSeedScratchBuf(strScratch, n, seed, buf);
-        else fnSecScratchBuf(strScratch, n, getDerived(), buf);
-      } else {
-        fnSecLongBuf(input, getDerived(), buf);
-      }
-      return buf;
-    }
-    const bin = ArrayBuffer.isView(input) ? input : normalizeNonView(input);
-    const bl = bin != null ? bin.byteLength : -1;
-    if (bl >= 0 && bl <= XXH3_MIDSIZE_MAX) {
-      fnSeedBinBuf(bin, seed, buf);
-    } else if (bl > XXH3_MIDSIZE_MAX) {
-      fnSecSeedBinBuf(bin, getDerived(), seed, buf);
+    const bin = normalizeInput(input);
+    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+      fnSecSeedBuf(bin, getDerived(), seed, buf);
     } else {
-      fnSeedBinBuf(bin, seed, buf);
+      fnSeedBuf(bin, seed, buf);
     }
     return buf;
   }
 
   function hashInt(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return fnSeedShortInt(input, seed);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return n <= XXH3_MIDSIZE_MAX
-          ? fnSeedScratchInt(strScratch, n, seed)
-          : fnSecScratchInt(strScratch, n, getDerived());
-      }
-      return fnSecLongInt(input, getDerived());
+    const bin = normalizeInput(input);
+    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+      return fnSecSeedInt(bin, getDerived(), seed);
     }
-    const bin = ArrayBuffer.isView(input) ? input : normalizeNonView(input);
-    const bl = bin != null ? bin.byteLength : -1;
-    if (bl >= 0 && bl <= XXH3_MIDSIZE_MAX) {
-      return fnSeedBinInt(bin, seed);
-    }
-    if (bl > XXH3_MIDSIZE_MAX) {
-      return fnSecSeedBinInt(bin, getDerived(), seed);
-    }
-    return fnSeedBinInt(bin, seed);
+    return fnSeedInt(bin, seed);
   }
 
   function hashHex(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return fnSeedShortHex(input, seed);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return n <= XXH3_MIDSIZE_MAX
-          ? fnSeedScratchHex(strScratch, n, seed)
-          : fnSecScratchHex(strScratch, n, getDerived());
-      }
-      return fnSecLongHex(input, getDerived());
+    const bin = normalizeInput(input);
+    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+      return fnSecSeedHex(bin, getDerived(), seed);
     }
-    const bin = ArrayBuffer.isView(input) ? input : normalizeNonView(input);
-    const bl = bin != null ? bin.byteLength : -1;
-    if (bl >= 0 && bl <= XXH3_MIDSIZE_MAX) {
-      return fnSeedBinHex(bin, seed);
-    }
-    if (bl > XXH3_MIDSIZE_MAX) {
-      return fnSecSeedBinHex(bin, getDerived(), seed);
-    }
-    return fnSeedBinHex(bin, seed);
+    return fnSeedHex(bin, seed);
   }
 
   return {
@@ -916,13 +668,7 @@ function makeXXH3WithSeed(
   };
 }
 
-function makeXXH3WithSecret(
-  Cls, width, secretCopy,
-  fnSecBinInt, fnSecBinHex, fnSecBinBuf,
-  fnSecShortInt, fnSecShortHex, fnSecShortBuf,
-  fnSecScratchInt, fnSecScratchHex, fnSecScratchBuf,
-  fnSecLongInt, fnSecLongHex, fnSecLongBuf
-) {
+function makeXXH3WithSecret(Cls, width, secretCopy, fnSecInt, fnSecHex, fnSecBuf) {
   function createHasher() {
     const state = new ArrayBuffer(STATE_SIZE_3);
     xxh3StateResetSecret(state, secretCopy);
@@ -933,44 +679,14 @@ function makeXXH3WithSecret(
     byteLength: width,
     hash(input) {
       const buf = Buffer.allocUnsafe(width);
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (len <= STR_SHORT_MAX) {
-          fnSecShortBuf(input, secretCopy, buf);
-        } else if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          fnSecScratchBuf(strScratch, n, secretCopy, buf);
-        } else {
-          fnSecLongBuf(input, secretCopy, buf);
-        }
-        return buf;
-      }
-      fnSecBinBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), secretCopy, buf);
+      fnSecBuf(normalizeInput(input), secretCopy, buf);
       return buf;
     },
     hashInt(input) {
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (len <= STR_SHORT_MAX) return fnSecShortInt(input, secretCopy);
-        if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          return fnSecScratchInt(strScratch, n, secretCopy);
-        }
-        return fnSecLongInt(input, secretCopy);
-      }
-      return fnSecBinInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input), secretCopy);
+      return fnSecInt(normalizeInput(input), secretCopy);
     },
     hashHex(input) {
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (len <= STR_SHORT_MAX) return fnSecShortHex(input, secretCopy);
-        if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          return fnSecScratchHex(strScratch, n, secretCopy);
-        }
-        return fnSecLongHex(input, secretCopy);
-      }
-      return fnSecBinHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input), secretCopy);
+      return fnSecHex(normalizeInput(input), secretCopy);
     },
     hashStream(stream) {
       return consumeStream(createHasher(), stream).then((h) => h.digest());
@@ -985,14 +701,7 @@ function makeXXH3WithSecret(
   };
 }
 
-function makeXXH3WithSecretAndSeed(
-  Cls, width, secretCopy, seed,
-  fnSeedShortInt, fnSeedShortHex, fnSeedShortBuf,
-  fnSeedScratchInt, fnSeedScratchHex, fnSeedScratchBuf,
-  fnSecScratchInt, fnSecScratchHex, fnSecScratchBuf,
-  fnSecLongInt, fnSecLongHex, fnSecLongBuf,
-  fnSecSeedBinInt, fnSecSeedBinHex, fnSecSeedBinBuf
-) {
+function makeXXH3WithSecretAndSeed(Cls, width, secretCopy, seed, fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf) {
   function createHasher() {
     const state = new ArrayBuffer(STATE_SIZE_3);
     xxh3StateResetSecretAndSeed(state, secretCopy, seed);
@@ -1003,49 +712,14 @@ function makeXXH3WithSecretAndSeed(
     byteLength: width,
     hash(input) {
       const buf = Buffer.allocUnsafe(width);
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (len <= STR_SHORT_MAX) {
-          fnSeedShortBuf(input, seed, buf);
-        } else if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          if (n <= XXH3_MIDSIZE_MAX) fnSeedScratchBuf(strScratch, n, seed, buf);
-          else fnSecScratchBuf(strScratch, n, secretCopy, buf);
-        } else {
-          fnSecLongBuf(input, secretCopy, buf);
-        }
-        return buf;
-      }
-      fnSecSeedBinBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), secretCopy, seed, buf);
+      fnSecSeedBuf(normalizeInput(input), secretCopy, seed, buf);
       return buf;
     },
     hashInt(input) {
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (len <= STR_SHORT_MAX) return fnSeedShortInt(input, seed);
-        if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          return n <= XXH3_MIDSIZE_MAX
-            ? fnSeedScratchInt(strScratch, n, seed)
-            : fnSecScratchInt(strScratch, n, secretCopy);
-        }
-        return fnSecLongInt(input, secretCopy);
-      }
-      return fnSecSeedBinInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input), secretCopy, seed);
+      return fnSecSeedInt(normalizeInput(input), secretCopy, seed);
     },
     hashHex(input) {
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (len <= STR_SHORT_MAX) return fnSeedShortHex(input, seed);
-        if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          return n <= XXH3_MIDSIZE_MAX
-            ? fnSeedScratchHex(strScratch, n, seed)
-            : fnSecScratchHex(strScratch, n, secretCopy);
-        }
-        return fnSecLongHex(input, secretCopy);
-      }
-      return fnSecSeedBinHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input), secretCopy, seed);
+      return fnSecSeedHex(normalizeInput(input), secretCopy, seed);
     },
     hashStream(stream) {
       return consumeStream(createHasher(), stream).then((h) => h.digest());
@@ -1092,35 +766,11 @@ class XXHash3 {
   }
 
   update(input) {
-    const sec = this.#secret;
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (sec === null) {
-        if (len <= STR_SHORT_MAX) {
-          xxh3StateUpdateStrShort(this.#state, input);
-        } else if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          xxh3StateUpdateScratch(this.#state, strScratch, n);
-        } else {
-          xxh3StateUpdateStrLong(this.#state, input);
-        }
-      } else {
-        if (len <= STR_SHORT_MAX) {
-          xxh3StateUpdateStrShort(this.#state, input, sec);
-        } else if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          xxh3StateUpdateScratch(this.#state, strScratch, n, sec);
-        } else {
-          xxh3StateUpdateStrLong(this.#state, input, sec);
-        }
-      }
+    const bin = normalizeInput(input);
+    if (this.#secret === null) {
+      xxh3StateUpdate(this.#state, bin);
     } else {
-      const bin = ArrayBuffer.isView(input) ? input : normalizeNonView(input);
-      if (sec === null) {
-        xxh3StateUpdate(this.#state, bin);
-      } else {
-        xxh3StateUpdate(this.#state, bin, sec);
-      }
+      xxh3StateUpdate(this.#state, bin, this.#secret);
     }
     return this;
   }
@@ -1168,46 +818,16 @@ class XXHash3 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(8);
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        xxh3HashBufStrShort(input, buf);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        xxh3HashBufScratch(strScratch, n, buf);
-      } else {
-        xxh3HashBufStrLong(input, buf);
-      }
-      return buf;
-    }
-    xxh3HashBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), buf);
+    xxh3HashBuf(normalizeInput(input), buf);
     return buf;
   }
 
   static hashInt(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh3HashIntStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh3HashIntScratch(strScratch, n);
-      }
-      return xxh3HashIntStrLong(input);
-    }
-    return xxh3HashInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh3HashInt(normalizeInput(input));
   }
 
   static hashHex(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh3HashHexStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh3HashHexScratch(strScratch, n);
-      }
-      return xxh3HashHexStrLong(input);
-    }
-    return xxh3HashHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh3HashHex(normalizeInput(input));
   }
 
   static hashStream(stream) {
@@ -1232,10 +852,6 @@ class XXHash3 {
     return makeXXH3WithSeed(
       XXHash3, 8, s,
       xxh3HashSeedInt, xxh3HashSeedHex, xxh3HashSeedBuf,
-      xxh3HashSeedIntStrShort, xxh3HashSeedHexStrShort, xxh3HashSeedBufStrShort,
-      xxh3HashSeedIntScratch, xxh3HashSeedHexScratch, xxh3HashSeedBufScratch,
-      xxh3HashSecretIntScratch, xxh3HashSecretHexScratch, xxh3HashSecretBufScratch,
-      xxh3HashSecretIntStrLong, xxh3HashSecretHexStrLong, xxh3HashSecretBufStrLong,
       xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf
     );
   }
@@ -1244,10 +860,7 @@ class XXHash3 {
     const secretCopy = copySecret(secret);
     return makeXXH3WithSecret(
       XXHash3, 8, secretCopy,
-      xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf,
-      xxh3HashSecretIntStrShort, xxh3HashSecretHexStrShort, xxh3HashSecretBufStrShort,
-      xxh3HashSecretIntScratch, xxh3HashSecretHexScratch, xxh3HashSecretBufScratch,
-      xxh3HashSecretIntStrLong, xxh3HashSecretHexStrLong, xxh3HashSecretBufStrLong
+      xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf
     );
   }
 
@@ -1256,10 +869,6 @@ class XXHash3 {
     const s = parseSeed64(seed);
     return makeXXH3WithSecretAndSeed(
       XXHash3, 8, secretCopy, s,
-      xxh3HashSeedIntStrShort, xxh3HashSeedHexStrShort, xxh3HashSeedBufStrShort,
-      xxh3HashSeedIntScratch, xxh3HashSeedHexScratch, xxh3HashSeedBufScratch,
-      xxh3HashSecretIntScratch, xxh3HashSecretHexScratch, xxh3HashSecretBufScratch,
-      xxh3HashSecretIntStrLong, xxh3HashSecretHexStrLong, xxh3HashSecretBufStrLong,
       xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf
     );
   }
@@ -1310,35 +919,11 @@ class XXHash128 {
   }
 
   update(input) {
-    const sec = this.#secret;
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (sec === null) {
-        if (len <= STR_SHORT_MAX) {
-          xxh128StateUpdateStrShort(this.#state, input);
-        } else if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          xxh128StateUpdateScratch(this.#state, strScratch, n);
-        } else {
-          xxh128StateUpdateStrLong(this.#state, input);
-        }
-      } else {
-        if (len <= STR_SHORT_MAX) {
-          xxh128StateUpdateStrShort(this.#state, input, sec);
-        } else if (len <= STR_SCRATCH_MAX_UNITS) {
-          const n = encodeToScratch(input);
-          xxh128StateUpdateScratch(this.#state, strScratch, n, sec);
-        } else {
-          xxh128StateUpdateStrLong(this.#state, input, sec);
-        }
-      }
+    const bin = normalizeInput(input);
+    if (this.#secret === null) {
+      xxh128StateUpdate(this.#state, bin);
     } else {
-      const bin = ArrayBuffer.isView(input) ? input : normalizeNonView(input);
-      if (sec === null) {
-        xxh128StateUpdate(this.#state, bin);
-      } else {
-        xxh128StateUpdate(this.#state, bin, sec);
-      }
+      xxh128StateUpdate(this.#state, bin, this.#secret);
     }
     return this;
   }
@@ -1386,46 +971,16 @@ class XXHash128 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(16);
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) {
-        xxh128HashBufStrShort(input, buf);
-      } else if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        xxh128HashBufScratch(strScratch, n, buf);
-      } else {
-        xxh128HashBufStrLong(input, buf);
-      }
-      return buf;
-    }
-    xxh128HashBuf(ArrayBuffer.isView(input) ? input : normalizeNonView(input), buf);
+    xxh128HashBuf(normalizeInput(input), buf);
     return buf;
   }
 
   static hashInt(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh128HashIntStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh128HashIntScratch(strScratch, n);
-      }
-      return xxh128HashIntStrLong(input);
-    }
-    return xxh128HashInt(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh128HashInt(normalizeInput(input));
   }
 
   static hashHex(input) {
-    if (typeof input === 'string') {
-      const len = input.length;
-      if (len <= STR_SHORT_MAX) return xxh128HashHexStrShort(input);
-      if (len <= STR_SCRATCH_MAX_UNITS) {
-        const n = encodeToScratch(input);
-        return xxh128HashHexScratch(strScratch, n);
-      }
-      return xxh128HashHexStrLong(input);
-    }
-    return xxh128HashHex(ArrayBuffer.isView(input) ? input : normalizeNonView(input));
+    return xxh128HashHex(normalizeInput(input));
   }
 
   static hashStream(stream) {
@@ -1450,10 +1005,6 @@ class XXHash128 {
     return makeXXH3WithSeed(
       XXHash128, 16, s,
       xxh128HashSeedInt, xxh128HashSeedHex, xxh128HashSeedBuf,
-      xxh128HashSeedIntStrShort, xxh128HashSeedHexStrShort, xxh128HashSeedBufStrShort,
-      xxh128HashSeedIntScratch, xxh128HashSeedHexScratch, xxh128HashSeedBufScratch,
-      xxh128HashSecretIntScratch, xxh128HashSecretHexScratch, xxh128HashSecretBufScratch,
-      xxh128HashSecretIntStrLong, xxh128HashSecretHexStrLong, xxh128HashSecretBufStrLong,
       xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf
     );
   }
@@ -1462,10 +1013,7 @@ class XXHash128 {
     const secretCopy = copySecret(secret);
     return makeXXH3WithSecret(
       XXHash128, 16, secretCopy,
-      xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf,
-      xxh128HashSecretIntStrShort, xxh128HashSecretHexStrShort, xxh128HashSecretBufStrShort,
-      xxh128HashSecretIntScratch, xxh128HashSecretHexScratch, xxh128HashSecretBufScratch,
-      xxh128HashSecretIntStrLong, xxh128HashSecretHexStrLong, xxh128HashSecretBufStrLong
+      xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf
     );
   }
 
@@ -1474,10 +1022,6 @@ class XXHash128 {
     const s = parseSeed64(seed);
     return makeXXH3WithSecretAndSeed(
       XXHash128, 16, secretCopy, s,
-      xxh128HashSeedIntStrShort, xxh128HashSeedHexStrShort, xxh128HashSeedBufStrShort,
-      xxh128HashSeedIntScratch, xxh128HashSeedHexScratch, xxh128HashSeedBufScratch,
-      xxh128HashSecretIntScratch, xxh128HashSecretHexScratch, xxh128HashSecretBufScratch,
-      xxh128HashSecretIntStrLong, xxh128HashSecretHexStrLong, xxh128HashSecretBufStrLong,
       xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf
     );
   }

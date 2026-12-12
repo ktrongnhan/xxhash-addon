@@ -21,20 +21,23 @@ Overview
 CI Benchmarks
 ==========
 
-Benchmarks run automatically on every push to `master` and can also be triggered manually. Results are published as a [GitHub Actions Job Summary](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml) — click any workflow run to see the consolidated throughput table.
+Exhaustive benchmarks are triggered manually via [`workflow_dispatch`](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml) (with an optional `update_readme` input to open a README update PR). Results are published as a [GitHub Actions Job Summary](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml) and downloadable Markdown artifact.
 
-**Coverage:** All 8 Clang prebuilt platforms — Linux glibc (`manylinux_2_28`) x64/arm64, Linux musl (Alpine) x64/arm64, macOS x64/arm64 (Apple Clang), Windows x64/arm64 (ClangCL) — across supported Node.js versions (`18, 20, 22, 24, 26`; Node `20+` on `win32-arm64`).
+**Coverage:** The entire hash family (`XXHash32`, `XXHash64`, `XXHash3`, `XXHash128`) across all 8 Clang prebuilt platforms — Linux glibc (`manylinux_2_28`) x64/arm64, Linux musl (Alpine) x64/arm64, macOS x64/arm64 (Apple Clang), Windows x64/arm64 (ClangCL) — combined with all supported Node.js versions (`18, 20, 22, 24, 26`; Node `20+` on `win32-arm64` → 39 benchmark cells).
 
-The benchmark measures both **latency** (`ns/op`) and **throughput** (`GB/s`) across input sizes from `0 B` to `16 MB`, binary view types (`Buffer`, `Uint8Array`, `Int32Array`, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`), 3-tier UTF-8 strings, seeded/secret APIs, streaming (`update()` + `digest()`), and async `hashStream*()`, comparing against the **current published npm release** and Node.js built-in **`zlib.crc32`**. Iterations are auto-calibrated with warmup and 5 measured runs (reporting median). The headline tables below show Node 24 LTS results across all 8 Clang prebuilt platforms.
+**Anti-benchmaxxing methodology:**
+- Deterministic PRNG corpora with **distinct-input rings** and a **32 MB distinct-chunk streaming slab** (eliminating single-buffer L1 cache replay and constant-pointer caching).
+- Real-world-usage-driven workloads: mixed variable-length cache/routing keys (IDs, UUIDs, hex tokens, URLs), structured JSON records, multilingual UTF-8 text, binary view types, seeded/secret facades, streaming lifecycle, and 16 MB distinct-chunk async `Readable` streams.
+- Neutral competitor adapter harness comparing apples-to-apples by output contract against published `xxhash-addon@2.1.2` and built-in `zlib.crc32`, with pre-timing digest verification, 7 interleaved round-robin rounds, `--expose-gc` barriers between competitors, IQR dispersion reporting, and a `> 5%` low-variance regression gate.
 
 To run locally:
 ```bash
-npm run benchmark
+node --expose-gc benchmark.js
 ```
 
 To save results as JSON:
 ```bash
-BENCHMARK_OUTPUT=results.json node benchmark.js
+BENCHMARK_OUTPUT=results.json node --expose-gc benchmark.js
 ```
 
 <!-- BENCHMARK_RESULTS_START -->
@@ -149,6 +152,9 @@ FAQ
 
 3. **Is `items.map(XXHash3.hash)` safe?**
    Yes. `hash(input)`, `hashInt(input)`, and `hashHex(input)` are strictly single-argument methods — extra arguments passed by `Array.prototype.map` (index, array) are ignored. Use `withSeed(seed)` / `withSecret(secret)` / `withSecretAndSeed(secret, seed)` for keyed hashing.
+
+4. **How are `string` inputs handled?**
+   String inputs are UTF-8 encoded via standard `Buffer.from(input, 'utf8')` before passing zero-copy into the native addon. For allocation-free hot loops, pass a `Buffer`, `Uint8Array`, `DataView`, or `ArrayBuffer` directly.
 
 
 Development

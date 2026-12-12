@@ -496,7 +496,7 @@ console.log('v2.2 - all binary input types and non-zero byteOffset');
   }
 }
 
-console.log('v2.2 - 3-tier UTF-8 strings (short, medium scratch, long > 65536, multibyte, surrogates)');
+console.log('v2.2 - UTF-8 strings (empty, short, medium, long > 65536, multibyte, surrogates)');
 {
   const testStrings = [
     '',
@@ -767,22 +767,22 @@ console.log('v2.2 - security hardening (#private, Buffer transfer, detached buff
   assert.throws(() => XXHash3.withSecret('not-binary'), TypeError);
   assert.throws(() => XXHash128.withSecretAndSeed(Buffer.alloc(100), 1n), RangeError);
 
-  // Module reload (require.cache eviction) scratch isolation
+  // Module reload (require.cache eviction) isolation
   {
     const modPath = require.resolve('./xxhash-addon');
     const saved = require.cache[modPath];
     const mediumStr = 'm'.repeat(100);
-    const grownStr = 'g'.repeat(10000);
+    const longStr = 'g'.repeat(10000);
     const refMedium = XXHash3.hashHex(Buffer.from(mediumStr));
-    const refGrown = XXHash3.hashHex(Buffer.from(grownStr));
-    assert.strictEqual(XXHash3.hashHex(grownStr), refGrown); // grow original scratch > 4 KB
+    const refLong = XXHash3.hashHex(Buffer.from(longStr));
+    assert.strictEqual(XXHash3.hashHex(longStr), refLong);
     delete require.cache[modPath];
     const reloaded = require('./xxhash-addon');
     require.cache[modPath] = saved;
     assert.strictEqual(XXHash3.hashHex(mediumStr), refMedium);
-    assert.strictEqual(XXHash3.hashHex(grownStr), refGrown);
+    assert.strictEqual(XXHash3.hashHex(longStr), refLong);
     assert.strictEqual(reloaded.XXHash3.hashHex(mediumStr), refMedium);
-    assert.strictEqual(reloaded.XXHash3.hashHex(grownStr), refGrown);
+    assert.strictEqual(reloaded.XXHash3.hashHex(longStr), refLong);
   }
 }
 

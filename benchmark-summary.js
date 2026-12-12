@@ -3,21 +3,53 @@
 const fs = require('fs');
 const path = require('path');
 
-// Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--readme <readme-path>]
-const args = process.argv.slice(2);
-const readmeIdx = args.indexOf('--readme');
+// Usage:
+//   node benchmark-summary.js <artifacts-dir> <output-file>
+//     [--markdown-out <path>] [--readme <readme-path>]
+//     [--compare <prev-artifacts-dir>] [--fail-on-regression <pct>]
+const rawArgs = process.argv.slice(2);
+const positional = [];
 let readmePath = null;
-if (readmeIdx !== -1) {
-  readmePath = args[readmeIdx + 1];
-  args.splice(readmeIdx, 2);
+let markdownOutPath = null;
+let compareDir = null;
+let failOnRegressionPct = null;
+
+for (let i = 0; i < rawArgs.length; i++) {
+  const arg = rawArgs[i];
+  if (arg === '--readme') {
+    readmePath = rawArgs[++i];
+  } else if (arg === '--markdown-out') {
+    markdownOutPath = rawArgs[++i];
+  } else if (arg === '--compare') {
+    compareDir = rawArgs[++i];
+  } else if (arg === '--fail-on-regression') {
+    failOnRegressionPct = Number(rawArgs[++i]);
+  } else if (arg === '--no-fail-on-regression') {
+    failOnRegressionPct = 0;
+  } else {
+    positional.push(arg);
+  }
 }
-const artifactsDir = args[0];
-const outputFile = args[1];
+
+const artifactsDir = positional[0];
+const outputFile = positional[1];
 
 if (!artifactsDir || !outputFile) {
-  console.error('Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--readme <readme-path>]');
+  console.error(
+    'Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--markdown-out <path>] [--readme <readme-path>] [--compare <prev-dir>] [--fail-on-regression <pct>]'
+  );
   process.exit(1);
 }
+
+const LOW_VARIANCE_IQR_MAX = 8;
+const ALGORITHMS = ['xxh32', 'xxh64', 'xxh3', 'xxh128'];
+const ALGO_DISPLAY = {
+  xxh32: 'XXH32',
+  xxh64: 'XXH64',
+  xxh3: 'XXH3',
+  xxh128: 'XXH128',
+  crc32: 'CRC32'
+};
 
 const PLATFORM_ORDER = [
   'linux-x64-glibc',
@@ -93,32 +125,204 @@ function sizeLabel(bytes) {
   return bytes + 'B';
 }
 
-function fmtNs(v) {
-  return v != null ? `${v.toFixed(1)}` : '-';
+function fmtNs(entry, markNoisy = true) {
+  if (!entry || entry.median_ns == null) return '-';
+  const suffix = markNoisy && entry.noisy ? '⚠' : '';
+  return `${entry.median_ns.toFixed(1)}${suffix}`;
 }
 
-function fmtGbps(v) {
-  return v != null ? `${v.toFixed(2)}` : '-';
+function fmtGbps(entry, markNoisy = true) {
+  if (!entry || entry.median_gbps == null) return '-';
+  const suffix = markNoisy && entry.noisy ? '⚠' : '';
+  return `${entry.median_gbps.toFixed(2)}${suffix}`;
 }
 
-function fmtRatio(a, b) {
-  if (a == null || b == null || b <= 0) return '-';
-  return `${(a / b).toFixed(2)}×`;
+function fmtRatio(baseEntry, curEntry) {
+  if (!baseEntry || !curEntry || curEntry.median_ns <= 0) return '-';
+  return `${(baseEntry.median_ns / curEntry.median_ns).toFixed(2)}×`;
 }
 
-const jsonFiles = findJsonFiles(artifactsDir);
-if (jsonFiles.length === 0) {
-  console.error('No JSON files found in', artifactsDir);
-  process.exit(1);
+function loadRuns(dir) {
+  const files = findJsonFiles(dir);
+  if (files.length === 0) {
+    console.error('No JSON files found in', dir);
+    process.exit(1);
+  }
+  const runs = files.map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
+  runs.sort((a, b) => {
+    const pa = platformRank(platformKey(a.metadata));
+    const pb = platformRank(platformKey(b.metadata));
+    if (pa !== pb) return pa - pb;
+    return nodeMajor(a.metadata) - nodeMajor(b.metadata);
+  });
+  return runs;
 }
 
-const benchmarks = jsonFiles.map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
-benchmarks.sort((a, b) => {
-  const pa = platformRank(platformKey(a.metadata));
-  const pb = platformRank(platformKey(b.metadata));
-  if (pa !== pb) return pa - pb;
-  return nodeMajor(a.metadata) - nodeMajor(b.metadata);
-});
+function indexEntries(run) {
+  const map = new Map();
+  for (const e of run.entries || []) {
+    const k = `${e.suite}|${e.scenario}|${e.competitor}|${e.algorithm}|${e.contract}`;
+    map.set(k, e);
+  }
+  return map;
+}
+
+function findEntry(run, suite, scenario, competitor, algorithm, contract) {
+  return (run.entries || []).find(
+    (e) =>
+      e.suite === suite &&
+      e.scenario === scenario &&
+      e.competitor === competitor &&
+      e.algorithm === algorithm &&
+      e.contract === contract
+  );
+}
+
+// ── Regression & Variance Audit ──
+function auditAgainstBaseline(runs, thresholdPct) {
+  const auditThreshold = thresholdPct > 0 ? thresholdPct : 5;
+  let totalPairs = 0;
+  let fasterOrParity = 0;
+  const lowVarRegressions = [];
+  const highVarWatchlist = [];
+
+  for (const run of runs) {
+    const plat = platformKey(run.metadata);
+    const node = nodeMajor(run.metadata);
+    const idx = indexEntries(run);
+
+    for (const e of run.entries || []) {
+      if (e.competitor !== 'baseline') continue;
+      const curKey = `${e.suite}|${e.scenario}|current|${e.algorithm}|${e.contract}`;
+      const cur = idx.get(curKey);
+      if (!cur) continue;
+
+      totalPairs++;
+      const ratio = cur.median_ns / e.median_ns;
+      const pctSlower = (ratio - 1) * 100;
+
+      if (pctSlower <= auditThreshold) {
+        fasterOrParity++;
+        continue;
+      }
+
+      const lowVariance = cur.iqr_pct <= LOW_VARIANCE_IQR_MAX && e.iqr_pct <= LOW_VARIANCE_IQR_MAX;
+      const iqrSeparated = cur.p25_ns > e.p75_ns;
+      const record = {
+        platform: plat,
+        node,
+        suite: e.suite,
+        scenario: e.scenario,
+        algorithm: ALGO_DISPLAY[e.algorithm] || e.algorithm,
+        contract: e.contract,
+        cur_ns: cur.median_ns,
+        base_ns: e.median_ns,
+        cur_gbps: cur.median_gbps ?? null,
+        base_gbps: e.median_gbps ?? null,
+        cur_iqr_pct: cur.iqr_pct,
+        base_iqr_pct: e.iqr_pct,
+        pct_slower: pctSlower,
+        iqr_separated: iqrSeparated
+      };
+
+      if (lowVariance && iqrSeparated) {
+        lowVarRegressions.push(record);
+      } else {
+        highVarWatchlist.push(record);
+      }
+    }
+  }
+
+  lowVarRegressions.sort((a, b) => b.pct_slower - a.pct_slower);
+  highVarWatchlist.sort((a, b) => b.pct_slower - a.pct_slower);
+  return { auditThreshold, totalPairs, fasterOrParity, lowVarRegressions, highVarWatchlist };
+}
+
+function auditRunToRun(curRuns, prevRuns, thresholdPct) {
+  const auditThreshold = thresholdPct > 0 ? thresholdPct : 5;
+  const prevByCell = new Map();
+  for (const r of prevRuns) {
+    prevByCell.set(`${platformKey(r.metadata)}|${nodeMajor(r.metadata)}`, indexEntries(r));
+  }
+
+  let totalPairs = 0;
+  let fasterOrParity = 0;
+  const lowVarRegressions = [];
+  const highVarWatchlist = [];
+
+  for (const run of curRuns) {
+    const plat = platformKey(run.metadata);
+    const node = nodeMajor(run.metadata);
+    const prevIdx = prevByCell.get(`${plat}|${node}`);
+    if (!prevIdx) continue;
+
+    for (const cur of run.entries || []) {
+      if (cur.competitor !== 'current') continue;
+      const k = `${cur.suite}|${cur.scenario}|current|${cur.algorithm}|${cur.contract}`;
+      const prev = prevIdx.get(k);
+      if (!prev) continue;
+
+      totalPairs++;
+      const pctSlower = ((cur.median_ns / prev.median_ns) - 1) * 100;
+      if (pctSlower <= auditThreshold) {
+        fasterOrParity++;
+        continue;
+      }
+
+      const lowVariance = cur.iqr_pct <= LOW_VARIANCE_IQR_MAX && prev.iqr_pct <= LOW_VARIANCE_IQR_MAX;
+      const iqrSeparated = cur.p25_ns > prev.p75_ns;
+      const record = {
+        platform: plat,
+        node,
+        suite: cur.suite,
+        scenario: cur.scenario,
+        algorithm: ALGO_DISPLAY[cur.algorithm] || cur.algorithm,
+        contract: cur.contract,
+        cur_ns: cur.median_ns,
+        base_ns: prev.median_ns,
+        cur_gbps: cur.median_gbps ?? null,
+        base_gbps: prev.median_gbps ?? null,
+        cur_iqr_pct: cur.iqr_pct,
+        base_iqr_pct: prev.iqr_pct,
+        pct_slower: pctSlower,
+        iqr_separated: iqrSeparated
+      };
+
+      if (lowVariance && iqrSeparated) {
+        lowVarRegressions.push(record);
+      } else {
+        highVarWatchlist.push(record);
+      }
+    }
+  }
+
+  lowVarRegressions.sort((a, b) => b.pct_slower - a.pct_slower);
+  highVarWatchlist.sort((a, b) => b.pct_slower - a.pct_slower);
+  return { auditThreshold, totalPairs, fasterOrParity, lowVarRegressions, highVarWatchlist };
+}
+
+function renderAuditTable(rows, limit = 60) {
+  let out = '| Platform | Node | Suite | Scenario | Algo | Contract | Current | Baseline | Regression | IQR (cur / base) |\n';
+  out += '|----------|------|-------|----------|------|----------|--------:|---------:|-----------:|-----------------:|\n';
+  const shown = rows.slice(0, limit);
+  for (const r of shown) {
+    const curVal = r.cur_gbps != null && r.suite === 'streaming'
+      ? `${r.cur_gbps.toFixed(2)} GB/s`
+      : `${r.cur_ns.toFixed(1)} ns`;
+    const baseVal = r.base_gbps != null && r.suite === 'streaming'
+      ? `${r.base_gbps.toFixed(2)} GB/s`
+      : `${r.base_ns.toFixed(1)} ns`;
+    out += `| ${platformLabel(r.platform)} | v${r.node} | ${r.suite} | \`${r.scenario}\` | ${r.algorithm} | ${r.contract} | ${curVal} | ${baseVal} | +${r.pct_slower.toFixed(1)}% | ${r.cur_iqr_pct.toFixed(1)}% / ${r.base_iqr_pct.toFixed(1)}% |\n`;
+  }
+  if (rows.length > limit) {
+    out += `\n*Showing top ${limit} of ${rows.length} entries.*\n`;
+  }
+  return out;
+}
+
+// ── Main Aggregation ──
+const benchmarks = loadRuns(artifactsDir);
+const prevBenchmarks = compareDir ? loadRuns(compareDir) : null;
 
 const allPlatforms = [...new Set(benchmarks.map((b) => platformKey(b.metadata)))].sort(
   (a, b) => platformRank(a) - platformRank(b)
@@ -127,84 +331,147 @@ const allNodeMajors = [...new Set(benchmarks.map((b) => nodeMajor(b.metadata)))]
 
 const baselineVersion =
   (benchmarks.find((b) => b.metadata.baselineVersion) || {}).metadata?.baselineVersion || '2.1.2';
+const sampleMeta = benchmarks[0].metadata;
 
-// Pick Node 24 LTS (or highest available per platform) for headline tables
 function pickHeadlineBench(plat) {
   const candidates = benchmarks.filter((b) => platformKey(b.metadata) === plat);
   return candidates.find((b) => nodeMajor(b.metadata) === 24) || candidates[candidates.length - 1];
 }
-
 const headlineBenches = allPlatforms.map(pickHeadlineBench).filter(Boolean);
 
-// ── README / Headline Markdown ──
-let md = '## Benchmark Results\n\n';
-md += `> Compiled consistently with Clang across all 8 prebuilt platforms (Node.js LTS headline; median of 5 runs). Baselines: published \`xxhash-addon@${baselineVersion}\` and built-in \`zlib.crc32\`.\n\n`;
+// Run audits
+const baseAudit = auditAgainstBaseline(benchmarks, failOnRegressionPct || 5);
+const compareAudit = prevBenchmarks
+  ? auditRunToRun(benchmarks, prevBenchmarks, failOnRegressionPct || 5)
+  : null;
 
-md += '### Small-Key One-Shot Latency (32 B `Buffer`, ns/op — lower is better)\n\n';
-md += `| Platform | Compiler | Node | XXH3.hashInt | XXH3.hash | XXH3.hashHex | v${baselineVersion} XXH3.hash | Speedup (hash / hashInt) | zlib.crc32 |\n`;
-md += '|----------|----------|------|-------------:|----------:|-------------:|----------------:|-------------------------:|-----------:|\n';
+// ── README / Headline Markdown (full hash family, apples-to-apples, realistic distinct inputs) ──
+let md = '## Benchmark Results\n\n';
+md += `> Compiled consistently with Clang across all 8 prebuilt platforms (Node.js LTS headline; median of ${sampleMeta.measuredRuns || 7} interleaved rounds with GC barriers; \`⚠\` marks cells with IQR > ${LOW_VARIANCE_IQR_MAX}%). Baselines: published \`xxhash-addon@${baselineVersion}\` and built-in \`zlib.crc32\`. All inputs use deterministic distinct-key corpora and a 32 MB distinct-chunk streaming slab (no single-buffer L1 replay).\n\n`;
+
+const mixedKeyEntry = headlineBenches
+  .map((b) => findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'current', 'xxh3', 'buffer'))
+  .find(Boolean);
+const mixedKeyAvgLabel = mixedKeyEntry && mixedKeyEntry.bytes ? `avg ${Math.round(mixedKeyEntry.bytes)} B` : 'avg ~46 B';
+
+md += `### Mixed Real-World Keys Latency — Buffer Output (1,024 distinct keys, ${mixedKeyAvgLabel}, ns/op — lower is better)\n\n`;
+md += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | Speedup vs v${baselineVersion} (32 / 64 / 3 / 128) |\n`;
+md += '|----------|----------|------|------:|------:|-----:|-------:|-----------------------------------------:|\n';
 
 for (const b of headlineBenches) {
   const plat = platformKey(b.metadata);
-  const hl = b.headlineLatency || {};
-  const hashSpeedup = fmtRatio(hl.baseline_xxh3_hash_ns, hl.xxh3_hash_ns);
-  const intSpeedup = fmtRatio(hl.baseline_xxh3_hash_ns, hl.xxh3_hashInt_ns);
-  const speedupCell = hashSpeedup !== '-' && intSpeedup !== '-' ? `${hashSpeedup} / ${intSpeedup}` : '-';
-  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${fmtNs(hl.xxh3_hashInt_ns)} | ${fmtNs(hl.xxh3_hash_ns)} | ${fmtNs(hl.xxh3_hashHex_ns)} | ${fmtNs(hl.baseline_xxh3_hash_ns)} | ${speedupCell} | ${fmtNs(hl.zlib_crc32_ns)} |\n`;
+  const curEntries = ALGORITHMS.map((a) => findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'current', a, 'buffer'));
+  const baseEntries = ALGORITHMS.map((a) => findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'baseline', a, 'buffer'));
+  const speedups = ALGORITHMS.map((_, i) => fmtRatio(baseEntries[i], curEntries[i])).join(' / ');
+  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtNs(e)).join(' | ')} | ${speedups} |\n`;
 }
 
-md += '\n### Streaming Throughput (64 KB chunks, GB/s — higher is better)\n\n';
-md += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | v${baselineVersion} XXH3 | zlib.crc32 |\n`;
-md += '|----------|----------|------|------:|------:|-----:|-------:|------------:|-----------:|\n';
+md += `\n### Mixed Real-World Keys Latency — Integer Output (1,024 distinct keys, ${mixedKeyAvgLabel}, ns/op — lower is better)\n\n`;
+md += '| Platform | Compiler | Node | XXH32 (u32) | XXH64 (u64) | XXH3 (u64) | XXH128 (u128) | zlib.crc32 (u32) |\n';
+md += '|----------|----------|------|------------:|------------:|-----------:|--------------:|-----------------:|\n';
 
-const tpCols = ['XXH32', 'XXH64', 'XXH3', 'XXH128', 'baseline.XXH3', 'zlib.crc32'];
 for (const b of headlineBenches) {
   const plat = platformKey(b.metadata);
-  const src = b.headlineThroughput || [];
-  const vals = tpCols.map((name) => {
-    const r = src.find((x) => x.name === name);
-    return fmtGbps(r ? r.median_gbps : null);
-  });
-  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${vals.join(' | ')} |\n`;
+  const curEntries = ALGORITHMS.map((a) => findEntry(b, 'workloads', 'mixed_keys_buf_int_out', 'current', a, 'int'));
+  const crcEntry = findEntry(b, 'workloads', 'mixed_keys_buf_int_out', 'zlib', 'crc32', 'int');
+  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtNs(e)).join(' | ')} | ${fmtNs(crcEntry)} |\n`;
+}
+
+md += '\n### Distinct-Data Streaming Throughput (32 MB slab, 64 KB × 512 distinct chunks, GB/s — higher is better)\n\n';
+md += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | v${baselineVersion} (32 / 64 / 3 / 128) | zlib.crc32 |\n`;
+md += '|----------|----------|------|------:|------:|-----:|-------:|--------------------------------:|-----------:|\n';
+
+for (const b of headlineBenches) {
+  const plat = platformKey(b.metadata);
+  const curEntries = ALGORITHMS.map((a) => findEntry(b, 'streaming', 'stream_32mb_64KB', 'current', a, 'stream_buffer'));
+  const baseEntries = ALGORITHMS.map((a) => findEntry(b, 'streaming', 'stream_32mb_64KB', 'baseline', a, 'stream_buffer'));
+  const crcEntry = findEntry(b, 'streaming', 'stream_32mb_64KB', 'zlib', 'crc32', 'stream_int');
+  const baseCell = baseEntries.map((e) => fmtGbps(e, false)).join(' / ');
+  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtGbps(e)).join(' | ')} | ${baseCell} | ${fmtGbps(crcEntry)} |\n`;
 }
 
 md += `\n*Generated at ${new Date().toISOString()} with xxHash v0.8.4*\n`;
 
-// ── Detailed Job Summary Tables ──
+// ── Detailed Job Summary Markdown ──
 let detail = '';
 
-// 1. Node.js Version Scaling Matrix (Node 18 / 20 / 22 / 24 / 26 across all 8 platforms)
-if (allNodeMajors.length > 1) {
-  detail += '\n## Node.js Version Scaling Across All Prebuilt Platforms\n\n';
-  detail += '> Note: Official Node.js `win-arm64` binaries start at Node 20, and `zlib.crc32` was introduced in Node 20.15 / 22.2.\n\n';
+// 0. Regression & Variance Audit (always at top of detailed report)
+detail += `\n## Regression & Variance Audit (vs \`xxhash-addon@${baselineVersion}\`)\n\n`;
+detail += `- **Gate rule:** Fails when \`median\` regresses \`> ${baseAudit.auditThreshold}%\` AND both \`IQR% <= ${LOW_VARIANCE_IQR_MAX}%\` AND interquartile ranges do not overlap (\`current.p25 > baseline.p75\`).\n`;
+detail += `- **Coverage:** ${benchmarks.length} platform × Node cells, **${baseAudit.totalPairs}** apples-to-apples pairs audited across all 4 algorithms (\`XXH32\`, \`XXH64\`, \`XXH3\`, \`XXH128\`).\n`;
+detail += `- **Pass / within threshold:** ${baseAudit.fasterOrParity} / ${baseAudit.totalPairs}\n`;
+detail += `- **Low-variance regressions (> ${baseAudit.auditThreshold}%):** **${baseAudit.lowVarRegressions.length}**\n`;
+detail += `- **High-variance watchlist (> ${baseAudit.auditThreshold}%, noisy or overlapping IQR):** ${baseAudit.highVarWatchlist.length}\n\n`;
 
-  const nodeSpecs = [
-    {
-      title: 'XXH3.hashInt(32 B) Latency by Node Version (ns/op — lower is better)',
-      extract: (b) => fmtNs((b.headlineLatency || {}).xxh3_hashInt_ns)
-    },
-    {
-      title: 'XXH3.hash(32 B) Latency by Node Version (ns/op — lower is better)',
-      extract: (b) => fmtNs((b.headlineLatency || {}).xxh3_hash_ns)
-    },
-    {
-      title: 'XXH3 Streaming 64 KB Throughput by Node Version (GB/s — higher is better)',
-      extract: (b) => {
-        const r = (b.headlineThroughput || []).find((x) => x.name === 'XXH3');
-        return fmtGbps(r ? r.median_gbps : null);
-      }
+if (baseAudit.lowVarRegressions.length > 0) {
+  detail += `### Low-Variance Regressions (> ${baseAudit.auditThreshold}% vs v${baselineVersion})\n\n`;
+  detail += renderAuditTable(baseAudit.lowVarRegressions);
+  detail += '\n';
+}
+
+if (baseAudit.highVarWatchlist.length > 0) {
+  detail += `### High-Variance Watchlist (Informational — Noisy Runner or Overlapping IQR)\n\n`;
+  detail += renderAuditTable(baseAudit.highVarWatchlist, 30);
+  detail += '\n';
+}
+
+if (compareAudit) {
+  detail += `### Run-to-Run Diff Audit (vs \`--compare ${compareDir}\`)\n\n`;
+  detail += `- **Audited pairs:** ${compareAudit.totalPairs} | **Pass:** ${compareAudit.fasterOrParity} | **Low-variance regressions:** **${compareAudit.lowVarRegressions.length}** | **Noisy watchlist:** ${compareAudit.highVarWatchlist.length}\n\n`;
+  if (compareAudit.lowVarRegressions.length > 0) {
+    detail += renderAuditTable(compareAudit.lowVarRegressions);
+    detail += '\n';
+  }
+}
+
+// Runner dispersion transparency table
+detail += '### Runner Stability Overview (Share of Cells with IQR > 8%)\n\n';
+detail += '| Platform | Compiler | CPU | Cells | Noisy Entries |\n';
+detail += '|----------|----------|-----|------:|--------------:|\n';
+for (const plat of allPlatforms) {
+  const platRuns = benchmarks.filter((b) => platformKey(b.metadata) === plat);
+  const sample = pickHeadlineBench(plat);
+  let totalE = 0;
+  let noisyE = 0;
+  for (const r of platRuns) {
+    for (const e of r.entries || []) {
+      totalE++;
+      if (e.noisy) noisyE++;
     }
-  ];
+  }
+  const pct = totalE > 0 ? ((noisyE / totalE) * 100).toFixed(1) : '0.0';
+  detail += `| ${platformLabel(plat)} | ${compilerShort(sample.metadata.compiler)} | ${sample.metadata.cpuModel} | ${platRuns.length} | ${noisyE}/${totalE} (${pct}%) |\n`;
+}
 
-  for (const spec of nodeSpecs) {
-    detail += `### ${spec.title}\n\n`;
+// 1. Full Hash-Family Node.js Version Scaling Matrix (Node 18–26 × 8 platforms)
+if (allNodeMajors.length > 1) {
+  detail += '\n## Full Hash-Family Node.js Scaling Matrix (Node 18–26 × All 8 Prebuilt Platforms)\n\n';
+  detail += '> Official Node.js `win-arm64` binaries start at Node 20; `zlib.crc32` was introduced in Node 20.15 / 22.2.\n\n';
+
+  for (const algo of ALGORITHMS) {
+    detail += `### ${ALGO_DISPLAY[algo]} Mixed Keys Latency — Buffer Output (ns/op — lower is better)\n\n`;
     detail += '| Platform | Compiler |' + allNodeMajors.map((v) => ` Node ${v} |`).join('') + '\n';
     detail += '|----------|----------|' + allNodeMajors.map(() => '--------:|').join('') + '\n';
     for (const plat of allPlatforms) {
       const sample = pickHeadlineBench(plat);
       const cells = allNodeMajors.map((v) => {
         const b = benchmarks.find((x) => platformKey(x.metadata) === plat && nodeMajor(x.metadata) === v);
-        return b ? spec.extract(b) : '—';
+        return b ? fmtNs(findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'current', algo, 'buffer')) : '—';
+      });
+      detail += `| ${platformLabel(plat)} | ${compilerShort(sample.metadata.compiler)} | ${cells.join(' | ')} |\n`;
+    }
+    detail += '\n';
+  }
+
+  for (const algo of ALGORITHMS) {
+    detail += `### ${ALGO_DISPLAY[algo]} Distinct-Data 32 MB Streaming Throughput (64 KB chunks, GB/s — higher is better)\n\n`;
+    detail += '| Platform | Compiler |' + allNodeMajors.map((v) => ` Node ${v} |`).join('') + '\n';
+    detail += '|----------|----------|' + allNodeMajors.map(() => '--------:|').join('') + '\n';
+    for (const plat of allPlatforms) {
+      const sample = pickHeadlineBench(plat);
+      const cells = allNodeMajors.map((v) => {
+        const b = benchmarks.find((x) => platformKey(x.metadata) === plat && nodeMajor(x.metadata) === v);
+        return b ? fmtGbps(findEntry(b, 'streaming', 'stream_32mb_64KB', 'current', algo, 'stream_buffer')) : '—';
       });
       detail += `| ${platformLabel(plat)} | ${compilerShort(sample.metadata.compiler)} | ${cells.join(' | ')} |\n`;
     }
@@ -212,27 +479,46 @@ if (allNodeMajors.length > 1) {
   }
 }
 
-// 2. One-Shot Size Sweep (Latency 0 B -> 1 KB & Throughput 1 KB -> 16 MB)
-const smallSizes = [0, 16, 32, 128, 240, 241, 1024];
+// 2. Neutral One-Shot Size Sweep (0 B -> 16 MB, Node 24 LTS Headline)
+const smallSizes = [0, 16, 64, 256, 1024];
 const largeSizes = [1024, 4096, 16384, 65536, 262144, 1048576, 16777216];
 
-detail += '## One-Shot Size Sweep (Node 24 LTS Headline)\n\n';
-detail += '### Small-Input Latency (0 B → 1 KB, ns/op — highlights N-API floor & 240→241 B dispatch cliff)\n\n';
+detail += '\n## One-Shot Binary Size Sweep (Neutral Powers of 2/4, Distinct Rings — Node 24 LTS Headline)\n\n';
+detail += '### Small-Input Latency — Buffer Output (0 B → 1 KB, ns/op — lower is better)\n\n';
 detail += '| Platform | Variant |' + smallSizes.map((s) => ` ${sizeLabel(s)} |`).join('') + '\n';
 detail += '|----------|---------|' + smallSizes.map(() => '------:|').join('') + '\n';
 
 for (const b of headlineBenches) {
   const plat = platformLabel(platformKey(b.metadata));
-  for (const [label, key] of [
-    ['XXH3.hashInt', 'XXH3.hashInt'],
-    ['XXH3.hash', 'XXH3.hash'],
-    [`v${baselineVersion} XXH3.hash`, 'baseline.XXH3.hash'],
-    ['zlib.crc32', 'zlib.crc32']
-  ]) {
-    const cells = smallSizes.map((s) => {
-      const r = (b.oneshot || []).find((x) => x.name === key && x.size_bytes === s);
-      return fmtNs(r ? r.median_ns : null);
-    });
+  for (const algo of ALGORITHMS) {
+    for (const [comp, label] of [
+      ['current', `${ALGO_DISPLAY[algo]}.hash`],
+      ['baseline', `v${baselineVersion} ${ALGO_DISPLAY[algo]}.hash`]
+    ]) {
+      const cells = smallSizes.map((s) =>
+        fmtNs(findEntry(b, 'oneshot', `oneshot_buf_${sizeLabel(s)}`, comp, algo, 'buffer'))
+      );
+      if (cells.some((c) => c !== '-')) {
+        detail += `| ${plat} | ${label} | ${cells.join(' | ')} |\n`;
+      }
+    }
+  }
+}
+
+detail += '\n### Small-Input Latency — Integer Output (0 B → 1 KB, ns/op — lower is better)\n\n';
+detail += '| Platform | Variant |' + smallSizes.map((s) => ` ${sizeLabel(s)} |`).join('') + '\n';
+detail += '|----------|---------|' + smallSizes.map(() => '------:|').join('') + '\n';
+
+for (const b of headlineBenches) {
+  const plat = platformLabel(platformKey(b.metadata));
+  const intRows = [
+    ...ALGORITHMS.map((a) => ['current', a, `${ALGO_DISPLAY[a]}.hashInt`]),
+    ['zlib', 'crc32', 'zlib.crc32']
+  ];
+  for (const [comp, algo, label] of intRows) {
+    const cells = smallSizes.map((s) =>
+      fmtNs(findEntry(b, 'oneshot', `oneshot_int_${sizeLabel(s)}`, comp, algo, 'int'))
+    );
     if (cells.some((c) => c !== '-')) {
       detail += `| ${plat} | ${label} | ${cells.join(' | ')} |\n`;
     }
@@ -245,182 +531,182 @@ detail += '|----------|---------|' + largeSizes.map(() => '------:|').join('') +
 
 for (const b of headlineBenches) {
   const plat = platformLabel(platformKey(b.metadata));
-  for (const [label, key] of [
-    ['XXH3.hash', 'XXH3.hash'],
-    ['XXH128.hash', 'XXH128.hash'],
-    ['XXH64.hash', 'XXH64.hash'],
-    ['XXH32.hash', 'XXH32.hash'],
-    [`v${baselineVersion} XXH3.hash`, 'baseline.XXH3.hash'],
-    ['zlib.crc32', 'zlib.crc32']
-  ]) {
-    const cells = largeSizes.map((s) => {
-      const r = (b.oneshot || []).find((x) => x.name === key && x.size_bytes === s);
-      return fmtGbps(r ? r.median_gbps : null);
-    });
+  const tpRows = [
+    ...ALGORITHMS.map((a) => ['current', a, 'buffer', 'buf', `${ALGO_DISPLAY[a]}.hash`]),
+    ...ALGORITHMS.map((a) => ['baseline', a, 'buffer', 'buf', `v${baselineVersion} ${ALGO_DISPLAY[a]}.hash`]),
+    ['zlib', 'crc32', 'int', 'int', 'zlib.crc32']
+  ];
+  for (const [comp, algo, contract, prefix, label] of tpRows) {
+    const cells = largeSizes.map((s) =>
+      fmtGbps(findEntry(b, 'oneshot', `oneshot_${prefix}_${sizeLabel(s)}`, comp, algo, contract))
+    );
     if (cells.some((c) => c !== '-')) {
       detail += `| ${plat} | ${label} | ${cells.join(' | ')} |\n`;
     }
   }
 }
 
-// 3. Streaming Size Sweep
-detail += '\n## Streaming Size Sweep (1 KB → 16 MB, GB/s — Node 24 LTS Headline)\n\n';
-detail += '| Platform | Variant |' + largeSizes.map((s) => ` ${sizeLabel(s)} |`).join('') + '\n';
-detail += '|----------|---------|' + largeSizes.map(() => '------:|').join('') + '\n';
+// 3. Distinct-Data 32 MB Streaming Size Sweep
+const streamChunks = [4096, 16384, 65536, 262144, 1048576];
+detail += '\n## Distinct-Data 32 MB Streaming Sweep (4 KB → 1 MB Chunks, GB/s — Node 24 LTS Headline)\n\n';
+detail += '| Platform | Variant |' + streamChunks.map((s) => ` ${sizeLabel(s)} |`).join('') + '\n';
+detail += '|----------|---------|' + streamChunks.map(() => '------:|').join('') + '\n';
 
 for (const b of headlineBenches) {
   const plat = platformLabel(platformKey(b.metadata));
-  for (const [label, key] of [
-    ['XXH32', 'XXH32'],
-    ['XXH64', 'XXH64'],
-    ['XXH3', 'XXH3'],
-    ['XXH128', 'XXH128'],
-    [`v${baselineVersion} XXH3`, 'baseline.XXH3'],
-    ['zlib.crc32', 'zlib.crc32']
-  ]) {
-    const cells = largeSizes.map((s) => {
-      const r = (b.streaming || []).find((x) => x.name === key && x.size_bytes === s);
-      return fmtGbps(r ? r.median_gbps : null);
-    });
+  const rows = [
+    ...ALGORITHMS.map((a) => ['current', a, 'stream_buffer', ALGO_DISPLAY[a]]),
+    ...ALGORITHMS.map((a) => ['baseline', a, 'stream_buffer', `v${baselineVersion} ${ALGO_DISPLAY[a]}`]),
+    ['zlib', 'crc32', 'stream_int', 'zlib.crc32']
+  ];
+  for (const [comp, algo, contract, label] of rows) {
+    const cells = streamChunks.map((s) =>
+      fmtGbps(findEntry(b, 'streaming', `stream_32mb_${sizeLabel(s)}`, comp, algo, contract))
+    );
     if (cells.some((c) => c !== '-')) {
       detail += `| ${plat} | ${label} | ${cells.join(' | ')} |\n`;
     }
   }
 }
 
-// 4. API, Seed/Secret, and Streaming Lifecycle Overhead
-const apiNames = [
-  'XXH32.hashInt(32B)',
-  'XXH64.hashInt(32B)',
-  'XXH128.hashInt(32B)',
-  'XXH3.hashHex(32B)',
-  'baseline.XXH3.hashHex(32B)',
-  'XXH3.withSeed(42n).hashInt(32B)',
-  'fresh XXH3.withSeed(i).hashInt(32B)',
-  'XXH3.withSecret.hashInt(32B)',
-  'XXH3.withSecretAndSeed.hashInt(32B)',
-  'h3.update(32B)',
-  'baseline.h3.update(32B)',
-  'new XXH3(seed).update(32B).digest()',
-  'baseline.new XXH3(seed).update(32B).digest()',
-  'h3.reset().update(32B).digest()',
-  'baseline.h3.reset().update(32B).digest()',
-  'h3.reset().update(32B).digestInt()',
-  'h3.clone()'
+// 4. Real-World Mixed Workloads (Node 24 LTS Headline)
+detail += '\n## Real-World Mixed Workloads (ns/op — Node 24 LTS Headline)\n\n';
+const workloadRows = [
+  ['mixed_keys_buf_buf_out', 'current', 'xxh32', 'buffer', 'Mixed Keys Buffer — XXH32.hash'],
+  ['mixed_keys_buf_buf_out', 'current', 'xxh64', 'buffer', 'Mixed Keys Buffer — XXH64.hash'],
+  ['mixed_keys_buf_buf_out', 'current', 'xxh3', 'buffer', 'Mixed Keys Buffer — XXH3.hash'],
+  ['mixed_keys_buf_buf_out', 'current', 'xxh128', 'buffer', 'Mixed Keys Buffer — XXH128.hash'],
+  ['mixed_keys_buf_buf_out', 'baseline', 'xxh3', 'buffer', `Mixed Keys Buffer — v${baselineVersion} XXH3.hash`],
+  ['mixed_keys_buf_int_out', 'zlib', 'crc32', 'int', 'Mixed Keys Buffer — zlib.crc32'],
+  ['mixed_keys_str_buf_out', 'current', 'xxh32', 'buffer', 'Mixed Keys String — XXH32.hash'],
+  ['mixed_keys_str_buf_out', 'current', 'xxh64', 'buffer', 'Mixed Keys String — XXH64.hash'],
+  ['mixed_keys_str_buf_out', 'current', 'xxh3', 'buffer', 'Mixed Keys String — XXH3.hash'],
+  ['mixed_keys_str_buf_out', 'current', 'xxh128', 'buffer', 'Mixed Keys String — XXH128.hash'],
+  ['mixed_keys_str_buf_out', 'baseline', 'xxh3', 'buffer', `Mixed Keys String — v${baselineVersion} XXH3 [Buffer.from]`],
+  ['mixed_keys_str_int_out', 'zlib', 'crc32', 'int', 'Mixed Keys String — zlib.crc32'],
+  ['json_records_buf_buf_out', 'current', 'xxh3', 'buffer', 'JSON Records (~1.1KB) Buffer — XXH3.hash'],
+  ['json_records_buf_buf_out', 'baseline', 'xxh3', 'buffer', `JSON Records (~1.1KB) Buffer — v${baselineVersion} XXH3.hash`],
+  ['json_records_buf_int_out', 'zlib', 'crc32', 'int', 'JSON Records (~1.1KB) Buffer — zlib.crc32'],
+  ['json_records_str_buf_out', 'current', 'xxh3', 'buffer', 'JSON Records (~1.1KB) String — XXH3.hash'],
+  ['json_records_str_buf_out', 'baseline', 'xxh3', 'buffer', `JSON Records (~1.1KB) String — v${baselineVersion} XXH3 [Buffer.from]`],
+  ['json_records_str_int_out', 'zlib', 'crc32', 'int', 'JSON Records (~1.1KB) String — zlib.crc32'],
+  ['utf8_multilingual_str_buf_out', 'current', 'xxh3', 'buffer', 'Multilingual UTF-8 (~1KB) — XXH3.hash'],
+  ['utf8_multilingual_str_buf_out', 'baseline', 'xxh3', 'buffer', `Multilingual UTF-8 (~1KB) — v${baselineVersion} XXH3 [Buffer.from]`],
+  ['utf8_multilingual_str_int_out', 'zlib', 'crc32', 'int', 'Multilingual UTF-8 (~1KB) — zlib.crc32'],
+  ['cons_string_buf_out', 'current', 'xxh3', 'buffer', 'ConsString Template — XXH3.hash'],
+  ['cons_string_buf_out', 'baseline', 'xxh3', 'buffer', `ConsString Template — v${baselineVersion} XXH3 [Buffer.from]`],
+  ['cons_string_int_out', 'zlib', 'crc32', 'int', 'ConsString Template — zlib.crc32'],
+  ['utf8_doc_32k_str', 'current', 'xxh3', 'buffer', 'UTF-8 Document 32KB — XXH3.hash'],
+  ['utf8_doc_32k_str', 'baseline', 'xxh3', 'buffer', `UTF-8 Document 32KB — v${baselineVersion} XXH3 [Buffer.from]`],
+  ['utf8_doc_32k_str', 'zlib', 'crc32', 'int', 'UTF-8 Document 32KB — zlib.crc32'],
+  ['utf8_doc_128k_str', 'current', 'xxh3', 'buffer', 'UTF-8 Document 128KB — XXH3.hash'],
+  ['utf8_doc_128k_str', 'baseline', 'xxh3', 'buffer', `UTF-8 Document 128KB — v${baselineVersion} XXH3 [Buffer.from]`],
+  ['utf8_doc_128k_str', 'zlib', 'crc32', 'int', 'UTF-8 Document 128KB — zlib.crc32']
 ];
 
-detail += '\n## API, Seed/Secret & Streaming Lifecycle Overhead (ns/op — Node 24 LTS Headline)\n\n';
-detail += '| Operation |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
-detail += '|-----------|' + headlineBenches.map(() => '------:|').join('') + '\n';
-
-for (const op of apiNames) {
-  const cells = headlineBenches.map((b) => {
-    const r = (b.apiOverhead || []).find((x) => x.name === op);
-    return fmtNs(r ? r.median_ns : null);
-  });
+detail += '| Workload |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
+detail += '|----------|' + headlineBenches.map(() => '------:|').join('') + '\n';
+for (const [scenario, comp, algo, contract, label] of workloadRows) {
+  const cells = headlineBenches.map((b) => fmtNs(findEntry(b, 'workloads', scenario, comp, algo, contract)));
   if (cells.some((c) => c !== '-')) {
-    detail += `| \`${op}\` | ${cells.join(' | ')} |\n`;
+    detail += `| ${label} | ${cells.join(' | ')} |\n`;
   }
 }
 
-// 5. Input Types (Binary Views at 32 B & 64 KB)
+// 5. Binary Views & Seed/Secret/Lifecycle Overhead
 detail += '\n## Binary Input-Type Overhead (`XXH3.hashInt`, Node 24 LTS Headline)\n\n';
-detail += '### 32 B Latency (ns/op)\n\n';
-const binTypes = [
-  'XXH3.hashInt(Buffer)',
-  'XXH3.hashInt(Uint8Array)',
-  'XXH3.hashInt(Uint8Array(offset))',
-  'XXH3.hashInt(Int32Array)',
-  'XXH3.hashInt(DataView)',
-  'XXH3.hashInt(ArrayBuffer)',
-  'XXH3.hashInt(SharedArrayBuffer)',
-  'zlib.crc32(Uint8Array)'
-];
-detail += '| Input Type |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
-detail += '|------------|' + headlineBenches.map(() => '------:|').join('') + '\n';
-for (const t of binTypes) {
+const viewNames = ['Buffer', 'Uint8Array', 'Uint8Array(offset)', 'Int32Array', 'DataView', 'ArrayBuffer', 'SharedArrayBuffer'];
+detail += '### 64 B Latency (ns/op)\n\n';
+detail += '| View Type |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
+detail += '|-----------|' + headlineBenches.map(() => '------:|').join('') + '\n';
+for (const view of viewNames) {
   const cells = headlineBenches.map((b) => {
-    const r = (b.inputTypes || []).find((x) => x.category === 'binary_32B' && x.name === t);
-    return fmtNs(r ? r.median_ns : null);
+    const e = (b.entries || []).find(
+      (x) => x.suite === 'binary_views' && x.competitor === 'current' && x.algorithm === 'xxh3' && x.size_bytes === 64 && x.view_type === view
+    );
+    return fmtNs(e);
   });
-  if (cells.some((c) => c !== '-')) {
-    detail += `| \`${t}\` | ${cells.join(' | ')} |\n`;
-  }
+  if (cells.some((c) => c !== '-')) detail += `| \`${view}\` | ${cells.join(' | ')} |\n`;
 }
 
 detail += '\n### 64 KB Throughput (GB/s)\n\n';
-detail += '| Input Type |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
-detail += '|------------|' + headlineBenches.map(() => '------:|').join('') + '\n';
-for (const t of binTypes) {
+detail += '| View Type |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
+detail += '|-----------|' + headlineBenches.map(() => '------:|').join('') + '\n';
+for (const view of viewNames) {
   const cells = headlineBenches.map((b) => {
-    const r = (b.inputTypes || []).find((x) => x.category === 'binary_64KB' && x.name === t);
-    return fmtGbps(r ? r.median_gbps : null);
+    const e = (b.entries || []).find(
+      (x) => x.suite === 'binary_views' && x.competitor === 'current' && x.algorithm === 'xxh3' && x.size_bytes === 65536 && x.view_type === view
+    );
+    return fmtGbps(e);
   });
-  if (cells.some((c) => c !== '-')) {
-    detail += `| \`${t}\` | ${cells.join(' | ')} |\n`;
-  }
+  if (cells.some((c) => c !== '-')) detail += `| \`${view}\` | ${cells.join(' | ')} |\n`;
 }
 
-// 6. 3-Tier UTF-8 String Hashing
-detail += '\n## 3-Tier UTF-8 String Hashing (ns/op — Node 24 LTS Headline)\n\n';
-const stringOps = [
-  'XXH3.hashInt(str16_ascii (T1 stack))',
-  'baseline.XXH3.hash(Buffer.from(str16_ascii (T1 stack)))',
-  'zlib.crc32(str16_ascii (T1 stack))',
-  'XXH3.hashInt(str31_ascii (T1 max))',
-  'XXH3.hashInt(ConsString template)',
-  'baseline.XXH3.hash(Buffer.from(ConsString))',
-  'XXH3.hashInt(str32_ascii (T2 scratch))',
-  'baseline.XXH3.hash(Buffer.from(str32_ascii (T2 scratch)))',
-  'zlib.crc32(str32_ascii (T2 scratch))',
-  'XXH3.hashInt(str1k_ascii (T2 scratch))',
-  'baseline.XXH3.hash(Buffer.from(str1k_ascii (T2 scratch)))',
-  'zlib.crc32(str1k_ascii (T2 scratch))',
-  'XXH3.hashInt(str1k_utf8 (T2 multibyte))',
-  'baseline.XXH3.hash(Buffer.from(str1k_utf8 (T2 multibyte)))',
-  'XXH3.hashInt(str32k_ascii (T2 large))',
-  'baseline.XXH3.hash(Buffer.from(str32k_ascii (T2 large)))',
-  'XXH3.hashInt(str128k_ascii (T3 C-direct))',
-  'baseline.XXH3.hash(Buffer.from(str128k_ascii (T3 C-direct)))',
-  'zlib.crc32(str128k_ascii (T3 C-direct))'
+detail += '\n## Seed, Secret & Streaming Lifecycle Overhead (64 B, ns/op — Node 24 LTS Headline)\n\n';
+const lifecycleRows = [
+  ['withSeed_64B', 'current', 'xxh32', 'int', 'XXH32.withSeed.hashInt(64B)'],
+  ['withSeed_64B', 'current', 'xxh64', 'int', 'XXH64.withSeed.hashInt(64B)'],
+  ['withSeed_64B', 'current', 'xxh3', 'int', 'XXH3.withSeed.hashInt(64B)'],
+  ['withSeed_64B', 'current', 'xxh128', 'int', 'XXH128.withSeed.hashInt(64B)'],
+  ['fresh_withSeed_64B', 'current', 'xxh3', 'int', 'fresh XXH3.withSeed(i).hashInt(64B)'],
+  ['withSecret_64B', 'current', 'xxh3', 'int', 'XXH3.withSecret.hashInt(64B)'],
+  ['withSecretAndSeed_64B', 'current', 'xxh3', 'int', 'XXH3.withSecretAndSeed.hashInt(64B)'],
+  ['stream_new_xxh32', 'current', 'xxh32', 'buffer', 'new XXH32(seed).update(64B).digest()'],
+  ['stream_new_xxh32', 'baseline', 'xxh32', 'buffer', `v${baselineVersion} new XXH32(seed).update(64B).digest()`],
+  ['stream_new_xxh64', 'current', 'xxh64', 'buffer', 'new XXH64(seed).update(64B).digest()'],
+  ['stream_new_xxh64', 'baseline', 'xxh64', 'buffer', `v${baselineVersion} new XXH64(seed).update(64B).digest()`],
+  ['stream_new_xxh3', 'current', 'xxh3', 'buffer', 'new XXH3(seed).update(64B).digest()'],
+  ['stream_new_xxh3', 'baseline', 'xxh3', 'buffer', `v${baselineVersion} new XXH3(seed).update(64B).digest()`],
+  ['stream_new_xxh128', 'current', 'xxh128', 'buffer', 'new XXH128(seed).update(64B).digest()'],
+  ['stream_new_xxh128', 'baseline', 'xxh128', 'buffer', `v${baselineVersion} new XXH128(seed).update(64B).digest()`],
+  ['stream_reset_xxh3', 'current', 'xxh3', 'buffer', 'XXH3.reset().update(64B).digest()'],
+  ['stream_reset_xxh3', 'baseline', 'xxh3', 'buffer', `v${baselineVersion} XXH3.reset().update(64B).digest()`],
+  ['stream_reset_int_xxh3', 'current', 'xxh3', 'int', 'XXH3.reset().update(64B).digestInt()'],
+  ['stream_clone_xxh3', 'current', 'xxh3', 'lifecycle', 'XXH3.clone()']
 ];
-detail += '| String Case |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
-detail += '|-------------|' + headlineBenches.map(() => '------:|').join('') + '\n';
-for (const op of stringOps) {
-  const cells = headlineBenches.map((b) => {
-    const r = (b.inputTypes || []).find((x) => x.category === 'string' && x.name === op);
-    return fmtNs(r ? r.median_ns : null);
-  });
-  if (cells.some((c) => c !== '-')) {
-    detail += `| \`${op}\` | ${cells.join(' | ')} |\n`;
-  }
+
+detail += '| Operation |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
+detail += '|-----------|' + headlineBenches.map(() => '------:|').join('') + '\n';
+for (const [scenario, comp, algo, contract, label] of lifecycleRows) {
+  const cells = headlineBenches.map((b) => fmtNs(findEntry(b, 'lifecycle', scenario, comp, algo, contract)));
+  if (cells.some((c) => c !== '-')) detail += `| \`${label}\` | ${cells.join(' | ')} |\n`;
 }
 
-// 7. Async hashStream (16 MB via Node Readable)
-detail += '\n## Async `hashStream` Throughput (16 MB via Node `Readable`, GB/s — Node 24 LTS Headline)\n\n';
-const streamOps = [
-  'XXH3.hashStream(1KB x 16384)',
-  'XXH3.hashStreamInt(1KB x 16384)',
-  'XXH3.hashStream(64KB x 256)',
-  'XXH3.hashStreamInt(64KB x 256)'
-];
+// 6. Async Stream Throughput (16 MB distinct chunks — full hash family + competitors)
+detail += '\n## Async Stream Throughput (16 MB Distinct Chunks via Node `Readable`, GB/s — Node 24 LTS Headline)\n\n';
+const asyncRows = [];
+for (const chunkLbl of ['16KBx1024', '64KBx256']) {
+  for (const algo of ALGORITHMS) {
+    asyncRows.push([`async_stream_buf_${chunkLbl}`, 'current', algo, 'stream_buffer', `${ALGO_DISPLAY[algo]}.hashStream(${chunkLbl})`]);
+    asyncRows.push([`async_stream_buf_${chunkLbl}`, 'baseline', algo, 'stream_buffer', `v${baselineVersion} ${ALGO_DISPLAY[algo]} Readable [emul] (${chunkLbl})`]);
+  }
+  asyncRows.push([`async_stream_int_${chunkLbl}`, 'zlib', 'crc32', 'stream_int', `zlib.crc32 Readable [emul] (${chunkLbl})`]);
+}
+
 detail += '| Stream Case |' + headlineBenches.map((b) => ` ${platformLabel(platformKey(b.metadata))} |`).join('') + '\n';
 detail += '|-------------|' + headlineBenches.map(() => '------:|').join('') + '\n';
-for (const op of streamOps) {
-  const cells = headlineBenches.map((b) => {
-    const r = (b.streamAsync || []).find((x) => x.name === op);
-    return fmtGbps(r ? r.median_gbps : null);
-  });
-  if (cells.some((c) => c !== '-')) {
-    detail += `| \`${op}\` | ${cells.join(' | ')} |\n`;
-  }
+for (const [scenario, comp, algo, contract, label] of asyncRows) {
+  const cells = headlineBenches.map((b) => fmtGbps(findEntry(b, 'stream_async', scenario, comp, algo, contract)));
+  if (cells.some((c) => c !== '-')) detail += `| \`${label}\` | ${cells.join(' | ')} |\n`;
 }
 
-fs.appendFileSync(outputFile, md + detail, 'utf8');
-console.log('Summary written to', outputFile);
+// ── Write Outputs FIRST (even if regression gate will exit non-zero) ──
+const fullReport = md + detail;
+fs.appendFileSync(outputFile, fullReport, 'utf8');
+if (markdownOutPath) {
+  fs.writeFileSync(markdownOutPath, fullReport, 'utf8');
+}
+console.log(`Summary written to ${outputFile} (${(Buffer.byteLength(fullReport, 'utf8') / 1024).toFixed(1)} KB)`);
 console.log(md);
 
-if (readmePath) {
+// ── Enforce Regression Gate ──
+const totalGateFailures =
+  baseAudit.lowVarRegressions.length +
+  (compareAudit ? compareAudit.lowVarRegressions.length : 0);
+
+const gateFailed = failOnRegressionPct != null && failOnRegressionPct > 0 && totalGateFailures > 0;
+
+if (readmePath && !gateFailed) {
   const START_MARKER = '<!-- BENCHMARK_RESULTS_START -->';
   const END_MARKER = '<!-- BENCHMARK_RESULTS_END -->';
 
@@ -436,4 +722,11 @@ if (readmePath) {
     fs.writeFileSync(readmePath, before + '\n' + md + '\n' + after, 'utf8');
     console.log('README updated at', readmePath);
   }
+}
+
+if (gateFailed) {
+  console.error(
+    `\nREGRESSION GATE FAILED: ${totalGateFailures} low-variance cell(s) regressed > ${failOnRegressionPct}% (IQR <= ${LOW_VARIANCE_IQR_MAX}% with non-overlapping p25/p75). See Regression & Variance Audit above.`
+  );
+  process.exit(1);
 }
