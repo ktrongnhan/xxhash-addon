@@ -1,6 +1,6 @@
 # xxhash-addon
 
-Fast, audited native xxHash (`XXH32`, `XXH64`, `XXH3`, `XXH128`) for Node.js, Bun, and Deno.
+Nanosecond latency, multi GB/s throughput, audited native xxHash (`XXH32`, `XXH64`, `XXH3`, `XXH128`) for Node.js, Bun, and Deno.
 
 [![npm](https://img.shields.io/npm/v/xxhash-addon)](https://www.npmjs.com/package/xxhash-addon)
 [![license](https://img.shields.io/npm/l/xxhash-addon)](./LICENSE)
@@ -8,13 +8,14 @@ Fast, audited native xxHash (`XXH32`, `XXH64`, `XXH3`, `XXH128`) for Node.js, Bu
 [![Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml/badge.svg)](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml)
 
 ## Quick Start
+No-compilation installation on Linux (glibc, musl/Alpine), macOS, Windows, x64 and ARM64.
+Exotic platforms like PowerPC auto fall back to node-gyp.
 
 ```bash
 npm install xxhash-addon
 ```
 
 ```javascript
-import fs from 'node:fs';
 import { XXHash3, XXHash128 } from 'xxhash-addon';
 
 const key = Buffer.from('user:9f8b2a1c-4d3e-4a7b-8c1d-2e5f6a7b8c9d');
@@ -39,6 +40,7 @@ const fileHash = await XXHash128.hashStreamHex(fs.createReadStream('archive.tar'
 ```
 
 CommonJS works out of the box too: `const { XXHash32, XXHash64, XXHash3, XXHash128 } = require('xxhash-addon');`.
+
 
 ## Why `xxhash-addon`?
 
@@ -104,18 +106,7 @@ See [`index.d.ts`](./index.d.ts) for full TypeScript signatures.
 - **`items.map(XXHash3.hash)` is safe:** One-shot methods are strictly single-argument (extra arguments from `.map` are ignored). Use `withSeed()` / `withSecret()` / `withSecretAndSeed()` for keyed hashing.
 - **Allocation-free hot loops:** `string` inputs are UTF-8 encoded via `Buffer.from(input, 'utf8')`. Pass `Buffer`, `Uint8Array`, `DataView`, or `ArrayBuffer` directly when hashing in tight loops.
 
-## Prebuilt Platforms
-
-Prebuilt Clang binaries are bundled — no C compiler required on supported targets:
-
-| Platform | Architectures & Toolchain |
-|----------|---------------------------|
-| Linux (glibc `>= 2.28`) | `x64`, `arm64` (Clang + LLD) |
-| Linux (musl / Alpine) | `x64`, `arm64` (Clang + LLD) |
-| macOS | `x64` (`>= 10.15`), `arm64` (`>= 11.0`) (Apple Clang) |
-| Windows | `x64`, `arm64` (ClangCL + static CRT) |
-
-Other platforms automatically fall back to building from source via `node-gyp` (requires a C99 compiler and Python 3). TypeScript users should install `@types/node` matching their Node.js major version.
+## Contribution
 
 Building from source, ASan/UBSan/LSan sanitizer testing, upgrading `xxHash`, and release procedures are documented in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
