@@ -1199,11 +1199,7 @@ if (readmePath && !gateFailed) {
         `${headlineIntro}` +
         `![32 MB Distinct-Chunk Streaming Throughput (${nodeTitle})](${prefix}benchmark-streaming.svg)\n\n` +
         `![Mixed Real-World Keys Latency (${nodeTitle})](${prefix}benchmark-latency.svg)\n\n` +
-        `<details>\n` +
-        `<summary><strong>Full numeric tables</strong> — all 4 algorithms (XXH32, XXH64, XXH3, XXH128) × ${headlineBenches.length} platforms (${nodeTitle})</summary>\n\n` +
-        `${headlineTables}\n` +
-        `</details>\n\n` +
-        `*Generated at ${generatedAt} with xxHash v0.8.4*\n`;
+        `*Generated at ${generatedAt} with xxHash v0.8.4 · Full 39-cell reports (all 4 algorithms × 8 platforms × Node 18–26) are published in [GitHub Actions Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml).*\n`;
     }
     const before = readme.slice(0, startIdx + START_MARKER.length);
     const after = readme.slice(endIdx);

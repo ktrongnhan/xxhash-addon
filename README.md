@@ -57,51 +57,7 @@ CommonJS works out of the box too: `const { XXHash32, XXHash64, XXHash3, XXHash1
 
 ![Mixed Real-World Keys Latency (Node 24 LTS)](assets/benchmark-latency.svg)
 
-<details>
-<summary><strong>Full numeric tables</strong> — all 4 algorithms (XXH32, XXH64, XXH3, XXH128) × 8 platforms (Node 24 LTS)</summary>
-
-### Mixed Real-World Keys Latency — Buffer Output (1,024 distinct keys, avg 46 B, ns/op — lower is better)
-
-| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | Speedup vs v2.1.2 (32 / 64 / 3 / 128) |
-|----------|----------|------|------:|------:|-----:|-------:|-----------------------------------------:|
-| Linux x64 (glibc) | Clang 22.1.8 | v24 | 146.7 | 145.9 | 143.0 | 146.8 | 7.39× / 7.18× / 7.44× / 7.21× |
-| Linux arm64 (glibc) | Clang 22.1.8 | v24 | 158.6 | 158.8 | 152.9 | 155.8 | 5.36× / 5.36× / 5.59× / 5.49× |
-| Linux x64 (musl) | Clang 23.1.6 | v24 | 167.2 | 167.0⚠ | 153.6 | 164.6 | 4.37× / 4.42× / 4.62× / 4.26× |
-| Linux arm64 (musl) | Clang 23.1.6 | v24 | 113.1 | 113.3 | 106.2 | 110.6 | 6.22× / 6.23× / 6.50× / 6.34× |
-| macOS x64 | Apple Clang 17.0.0 | v24 | 169.8 | 162.1 | 154.6 | 163.5 | 4.92× / 5.14× / 5.34× / 5.02× |
-| macOS arm64 | Apple Clang 21.0.0 | v24 | 105.1⚠ | 103.8 | 95.5 | 98.8 | 3.11× / 3.18× / 3.34× / 3.29× |
-| Windows x64 | ClangCL 22.1.3 | v24 | 78.1 | 82.9 | 70.7 | 73.5 | 4.42× / 4.21× / 4.74× / 4.54× |
-| Windows arm64 | ClangCL 22.1.3 | v24 | 155.6⚠ | 157.4⚠ | 150.2⚠ | 152.5 | 4.83× / 4.76× / 4.90× / 4.89× |
-
-### Mixed Real-World Keys Latency — Integer Output (1,024 distinct keys, avg 46 B, ns/op — lower is better)
-
-| Platform | Compiler | Node | XXH32 (u32) | XXH64 (u64) | XXH3 (u64) | XXH128 (u128) | zlib.crc32 (u32) |
-|----------|----------|------|------------:|------------:|-----------:|--------------:|-----------------:|
-| Linux x64 (glibc) | Clang 22.1.8 | v24 | 87.8 | 100.0 | 88.5 | 116.5 | 128.2 |
-| Linux arm64 (glibc) | Clang 22.1.8 | v24 | 82.3 | 85.6 | 79.7 | 108.5 | 124.8 |
-| Linux x64 (musl) | Clang 23.1.6 | v24 | 92.5 | 104.1 | 95.8 | 131.4 | 133.0 |
-| Linux arm64 (musl) | Clang 23.1.6 | v24 | 63.5 | 65.8 | 60.2 | 80.4 | 115.2 |
-| macOS x64 | Apple Clang 17.0.0 | v24 | 103.3⚠ | 106.8⚠ | 98.9 | 150.8⚠ | 128.5⚠ |
-| macOS arm64 | Apple Clang 21.0.0 | v24 | 69.1 | 64.1 | 56.9⚠ | 72.4 | 43.2 |
-| Windows x64 | ClangCL 22.1.3 | v24 | 57.4 | 59.1 | 50.7 | 71.3 | 93.7 |
-| Windows arm64 | ClangCL 22.1.3 | v24 | 92.1 | 105.6 | 98.8 | 140.1 | 125.5 |
-
-### Distinct-Data Streaming Throughput (32 MB slab, 64 KB × 512 distinct chunks, GB/s — higher is better)
-
-| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | v2.1.2 (32 / 64 / 3 / 128) | zlib.crc32 |
-|----------|----------|------|------:|------:|-----:|-------:|--------------------------------:|-----------:|
-| Linux x64 (glibc) | Clang 22.1.8 | v24 | 5.64 | 10.11 | 16.30 | 16.42 | 5.61 / 9.90 / 14.60 / 14.78 | 4.00 |
-| Linux arm64 (glibc) | Clang 22.1.8 | v24 | 8.37 | 16.74 | 19.92 | 19.92 | 10.34 / 19.55 / 18.91 / 18.92 | 3.63 |
-| Linux x64 (musl) | Clang 23.1.6 | v24 | 5.67 | 10.45 | 18.74 | 19.06 | 2.57 / 10.22 / 18.62 / 18.40 | 3.51 |
-| Linux arm64 (musl) | Clang 23.1.6 | v24 | 6.55 | 12.28 | 19.67 | 19.62 | 6.56 / 12.51 / 19.11 / 19.03 | 4.78 |
-| macOS x64 | Apple Clang 17.0.0 | v24 | 5.29 | 9.53 | 14.97 | 14.35 | 5.58 / 9.01 / 14.13 / 13.30 | 3.53 |
-| macOS arm64 | Apple Clang 21.0.0 | v24 | 5.96 | 11.92 | 28.87 | 29.32⚠ | 3.22 / 11.29 / 26.86 / 27.93 | 19.75⚠ |
-| Windows x64 | ClangCL 22.1.3 | v24 | 10.04 | 16.78 | 34.87 | 34.95 | 9.30 / 16.31 / 15.29 / 14.94 | 5.97 |
-| Windows arm64 | ClangCL 22.1.3 | v24 | 7.81⚠ | 13.64 | 17.45 | 16.62 | 9.12 / 15.06 / 8.98 / 8.95 | 4.34 |
-
-</details>
-
-*Generated at 2026-12-12T14:21:00.233Z with xxHash v0.8.4*
+*Generated at 2026-12-12T14:38:02.193Z with xxHash v0.8.4 · Full 39-cell reports (all 4 algorithms × 8 platforms × Node 18–26) are published in [GitHub Actions Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml).*
 
 <!-- BENCHMARK_RESULTS_END -->
 

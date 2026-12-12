@@ -280,7 +280,7 @@ test('benchmark-summary gates low-variance regressions while routing noisy regre
   });
 });
 
-test('benchmark-summary generates valid SVG charts and embeds them with collapsed tables in README', () => {
+test('benchmark-summary generates valid SVG charts and embeds them in README without raw tables', () => {
   withTempDir((dir) => {
     const artDir = path.join(dir, 'artifacts');
     const chartsDir = path.join(dir, 'assets');
@@ -407,7 +407,8 @@ test('benchmark-summary generates valid SVG charts and embeds them with collapse
     const updatedReadme = fs.readFileSync(readmeFile, 'utf8');
     assert.match(updatedReadme, /!\[32 MB Distinct-Chunk Streaming Throughput \(Node 24 LTS\)\]\(assets\/benchmark-streaming\.svg\)/);
     assert.match(updatedReadme, /!\[Mixed Real-World Keys Latency \(Node 24 LTS\)\]\(assets\/benchmark-latency\.svg\)/);
-    assert.match(updatedReadme, /<details>\n<summary><strong>Full numeric tables<\/strong>/);
+    assert.match(updatedReadme, /GitHub Actions Benchmarks/);
+    assert.doesNotMatch(updatedReadme, /<details>|Full numeric tables|\| Platform \| Compiler \|/);
   });
 });
 
