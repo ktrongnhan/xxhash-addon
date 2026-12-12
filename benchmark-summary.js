@@ -5,12 +5,13 @@ const path = require('path');
 
 // Usage:
 //   node benchmark-summary.js <artifacts-dir> <output-file>
-//     [--markdown-out <path>] [--readme <readme-path>]
+//     [--markdown-out <path>] [--readme <readme-path>] [--charts-dir <dir>]
 //     [--compare <prev-artifacts-dir>] [--fail-on-regression <pct>]
 //     [--require-full-matrix] [--require-baseline-version <ver>]
 const rawArgs = process.argv.slice(2);
 const positional = [];
 let readmePath = null;
+let chartsDir = null;
 let markdownOutPath = null;
 let compareDir = null;
 let failOnRegressionPct = null;
@@ -21,6 +22,8 @@ for (let i = 0; i < rawArgs.length; i++) {
   const arg = rawArgs[i];
   if (arg === '--readme') {
     readmePath = rawArgs[++i];
+  } else if (arg === '--charts-dir') {
+    chartsDir = rawArgs[++i];
   } else if (arg === '--markdown-out') {
     markdownOutPath = rawArgs[++i];
   } else if (arg === '--compare') {
@@ -43,7 +46,7 @@ const outputFile = positional[1];
 
 if (!artifactsDir || !outputFile) {
   console.error(
-    'Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--markdown-out <path>] [--readme <readme-path>] [--compare <prev-dir>] [--fail-on-regression <pct>] [--require-full-matrix] [--require-baseline-version <ver>]'
+    'Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--markdown-out <path>] [--readme <readme-path>] [--charts-dir <dir>] [--compare <prev-dir>] [--fail-on-regression <pct>] [--require-full-matrix] [--require-baseline-version <ver>]'
   );
   process.exit(1);
 }
@@ -147,6 +150,326 @@ function fmtGbps(entry, markNoisy = true) {
 function fmtRatio(baseEntry, curEntry) {
   if (!baseEntry || !curEntry || curEntry.median_ns <= 0) return '-';
   return `${(baseEntry.median_ns / curEntry.median_ns).toFixed(2)}×`;
+}
+
+// ── Zero-Dependency SVG Chart Generation (GitHub + npmjs.com compatible) ──
+const SVG_FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+const SVG_COLORS = {
+  bg: '#ffffff',
+  border: '#e2e8f0',
+  stripe: '#f8fafc',
+  grid: '#e2e8f0',
+  axis: '#cbd5e1',
+  text: '#0f172a',
+  subtext: '#475569',
+  muted: '#64748b',
+  current: '#2563eb',
+  baseline: '#64748b',
+  crc32: '#f59e0b',
+  warn: '#b45309'
+};
+
+function escapeXml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function niceScale(maxVal, targetTicks = 4) {
+  if (!Number.isFinite(maxVal) || maxVal <= 0) {
+    return { max: 10, step: 2.5, ticks: [0, 2.5, 5, 7.5, 10] };
+  }
+  const rawStep = maxVal / targetTicks;
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  let step;
+  if (norm <= 1) step = 1 * mag;
+  else if (norm <= 2) step = 2 * mag;
+  else if (norm <= 2.5) step = 2.5 * mag;
+  else if (norm <= 3) step = 3 * mag;
+  else if (norm <= 5) step = 5 * mag;
+  else step = 10 * mag;
+
+  const max = Math.ceil(maxVal / step) * step;
+  const ticks = [];
+  for (let v = 0; v <= max + step * 1e-6; v += step) {
+    ticks.push(Math.round(v * 1000) / 1000);
+  }
+  return { max, step, ticks };
+}
+
+function headlineNodeTitle(benches) {
+  const majors = [...new Set(benches.map((b) => nodeMajor(b.metadata)).filter(Boolean))];
+  if (majors.length === 1) {
+    const m = majors[0];
+    return m % 2 === 0 ? `Node ${m} LTS` : `Node v${m}`;
+  }
+  return 'Node.js';
+}
+
+function buildStreamingChartSvg(benches, baseVer, measuredRuns) {
+  const rows = benches
+    .map((b) => {
+      const plat = platformKey(b.metadata);
+      return {
+        platform: platformLabel(plat),
+        cur: findEntry(b, 'streaming', 'stream_32mb_64KB', 'current', 'xxh3', 'stream_buffer'),
+        base: findEntry(b, 'streaming', 'stream_32mb_64KB', 'baseline', 'xxh3', 'stream_buffer'),
+        crc: findEntry(b, 'streaming', 'stream_32mb_64KB', 'zlib', 'crc32', 'stream_int')
+      };
+    })
+    .filter((r) => r.cur && r.cur.median_gbps != null);
+
+  rows.sort((a, b) => (b.cur?.median_gbps || 0) - (a.cur?.median_gbps || 0));
+
+  const maxVal = Math.max(
+    1,
+    ...rows.flatMap((r) => [r.cur?.median_gbps || 0, r.base?.median_gbps || 0, r.crc?.median_gbps || 0])
+  );
+  const scale = niceScale(maxVal, 4);
+  const nodeTitle = headlineNodeTitle(benches);
+
+  const width = 860;
+  const padX = 20;
+  const labelX = 160;
+  const plotX = 172;
+  const plotW = 582;
+  const plotTop = 94;
+  const rowH = 44;
+  const plotH = Math.max(rowH, rows.length * rowH);
+  const plotBottom = plotTop + plotH;
+  const height = plotBottom + 54;
+  const xPos = (v) => plotX + (v / scale.max) * plotW;
+
+  const lines = [];
+  lines.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-labelledby="stream-title stream-desc">`);
+  lines.push(`  <title id="stream-title">32 MB Distinct-Chunk Streaming Throughput (${escapeXml(nodeTitle)})</title>`);
+  lines.push(`  <desc id="stream-desc">Horizontal grouped bar chart comparing XXH3 streaming throughput against xxhash-addon v${escapeXml(baseVer)} and Node.js built-in zlib.crc32 across ${rows.length} prebuilt platforms in GB/s (higher is better).</desc>`);
+  lines.push(`  <style>`);
+  lines.push(`    text { font-family: ${SVG_FONT}; }`);
+  lines.push(`    .title { font-size: 15.5px; font-weight: 700; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .sub { font-size: 11.5px; fill: ${SVG_COLORS.subtext}; }`);
+  lines.push(`    .leg { font-size: 11.5px; font-weight: 500; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .plat { font-size: 12px; font-weight: 500; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .val-main { font-size: 11px; font-weight: 700; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .val-sub { font-size: 10.5px; font-weight: 500; fill: ${SVG_COLORS.subtext}; }`);
+  lines.push(`    .tick { font-size: 10.5px; fill: ${SVG_COLORS.muted}; }`);
+  lines.push(`    .foot { font-size: 10.5px; fill: ${SVG_COLORS.muted}; }`);
+  lines.push(`  </style>`);
+
+  // Card background (crisp in both GitHub light & dark themes and npmjs.com)
+  lines.push(`  <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="12" fill="${SVG_COLORS.bg}" stroke="${SVG_COLORS.border}" />`);
+
+  // Header
+  lines.push(`  <text x="${padX}" y="30" class="title">32 MB Distinct-Chunk Streaming Throughput (${escapeXml(nodeTitle)})</text>`);
+  lines.push(`  <text x="${padX}" y="49" class="sub">64 KB × 512 distinct chunks (no L1 cache replay) · GB/s — higher is better · ⚠ = IQR &gt; ${LOW_VARIANCE_IQR_MAX}%</text>`);
+
+  // Legend
+  const legendItems = [
+    { label: 'XXH3', color: SVG_COLORS.current, x: padX },
+    { label: `v${baseVer} XXH3`, color: SVG_COLORS.baseline, x: padX + 82 },
+    { label: 'zlib.crc32', color: SVG_COLORS.crc32, x: padX + 198 }
+  ];
+  for (const item of legendItems) {
+    lines.push(`  <rect x="${item.x}" y="62" width="11" height="11" rx="2.5" fill="${item.color}" />`);
+    lines.push(`  <text x="${item.x + 16}" y="71.5" class="leg">${escapeXml(item.label)}</text>`);
+  }
+
+  // Row striping
+  rows.forEach((_, idx) => {
+    if (idx % 2 === 0) {
+      lines.push(`  <rect x="${padX - 4}" y="${plotTop + idx * rowH}" width="${width - (padX - 4) * 2}" height="${rowH}" rx="4" fill="${SVG_COLORS.stripe}" />`);
+    }
+  });
+
+  // Vertical gridlines & ticks
+  for (const t of scale.ticks) {
+    const x = xPos(t);
+    const isZero = t === 0;
+    lines.push(`  <line x1="${x.toFixed(1)}" y1="${plotTop}" x2="${x.toFixed(1)}" y2="${plotBottom}" stroke="${isZero ? SVG_COLORS.axis : SVG_COLORS.grid}" stroke-width="1"${isZero ? '' : ' stroke-dasharray="3 3"'} />`);
+    const tickLabel = t === scale.max ? `${t} GB/s` : String(t);
+    lines.push(`  <text x="${x.toFixed(1)}" y="${plotBottom + 16}" text-anchor="middle" class="tick">${escapeXml(tickLabel)}</text>`);
+  }
+
+  // Bars & labels
+  rows.forEach((r, idx) => {
+    const rowY = plotTop + idx * rowH;
+    lines.push(`  <text x="${labelX}" y="${rowY + 25.5}" text-anchor="end" class="plat">${escapeXml(r.platform)}</text>`);
+
+    const bars = [
+      { entry: r.cur, y: rowY + 5, h: 11, fill: SVG_COLORS.current, cls: 'val-main', unit: ' GB/s' },
+      { entry: r.base, y: rowY + 18, h: 9.5, fill: SVG_COLORS.baseline, cls: 'val-sub', unit: '' },
+      { entry: r.crc, y: rowY + 29.5, h: 9.5, fill: SVG_COLORS.crc32, cls: 'val-sub', unit: '' }
+    ];
+
+    for (const b of bars) {
+      if (!b.entry || b.entry.median_gbps == null) continue;
+      const bw = Math.max(2, (b.entry.median_gbps / scale.max) * plotW);
+      lines.push(`  <rect x="${plotX}" y="${b.y}" width="${bw.toFixed(1)}" height="${b.h}" rx="2.5" fill="${b.fill}" />`);
+      const warn = b.entry.noisy ? '⚠' : '';
+      const valText = `${b.entry.median_gbps.toFixed(2)}${warn}${b.unit}`;
+      lines.push(`  <text x="${(plotX + bw + 6).toFixed(1)}" y="${(b.y + b.h - 1.5).toFixed(1)}" class="${b.cls}">${escapeXml(valText)}</text>`);
+    }
+  });
+
+  // Footer
+  lines.push(`  <text x="${padX}" y="${height - 14}" class="foot">All ${rows.length} prebuilt platforms compiled with Clang · Median of ${measuredRuns} interleaved rounds with GC barriers · xxHash v0.8.4</text>`);
+  lines.push('</svg>\n');
+  return lines.join('\n');
+}
+
+function buildLatencyChartSvg(benches, baseVer, measuredRuns, avgBytesLabel) {
+  const rows = benches
+    .map((b) => {
+      const plat = platformKey(b.metadata);
+      return {
+        platform: platformLabel(plat),
+        intCur: findEntry(b, 'workloads', 'mixed_keys_buf_int_out', 'current', 'xxh3', 'int'),
+        intCrc: findEntry(b, 'workloads', 'mixed_keys_buf_int_out', 'zlib', 'crc32', 'int'),
+        bufCur: findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'current', 'xxh3', 'buffer'),
+        bufBase: findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'baseline', 'xxh3', 'buffer')
+      };
+    })
+    .filter((r) => (r.intCur && r.intCur.median_ns != null) || (r.bufCur && r.bufCur.median_ns != null));
+
+  // Sort ascending by XXH3.hashInt (fastest latency on top)
+  rows.sort((a, b) => (a.intCur?.median_ns || a.bufCur?.median_ns || 0) - (b.intCur?.median_ns || b.bufCur?.median_ns || 0));
+
+  const maxInt = Math.max(1, ...rows.flatMap((r) => [r.intCur?.median_ns || 0, r.intCrc?.median_ns || 0]));
+  const maxBuf = Math.max(1, ...rows.flatMap((r) => [r.bufCur?.median_ns || 0, r.bufBase?.median_ns || 0]));
+  const scaleA = niceScale(maxInt, 3);
+  const scaleB = niceScale(maxBuf, 4);
+  const nodeTitle = headlineNodeTitle(benches);
+
+  const width = 860;
+  const padX = 20;
+  const labelX = 158;
+  const panelAX = 170;
+  const panelAW = 236;
+  const dividerX = 496;
+  const panelBX = 512;
+  const panelBW = 232;
+  const plotTop = 112;
+  const rowH = 38;
+  const plotH = Math.max(rowH, rows.length * rowH);
+  const plotBottom = plotTop + plotH;
+  const height = plotBottom + 54;
+
+  const xA = (v) => panelAX + (v / scaleA.max) * panelAW;
+  const xB = (v) => panelBX + (v / scaleB.max) * panelBW;
+
+  const lines = [];
+  lines.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-labelledby="lat-title lat-desc">`);
+  lines.push(`  <title id="lat-title">Mixed Real-World Keys Latency (${escapeXml(nodeTitle)})</title>`);
+  lines.push(`  <desc id="lat-desc">Two-panel horizontal bar chart comparing XXH3 one-shot latency on 1,024 distinct mixed real-world keys against zlib.crc32 (integer output) and xxhash-addon v${escapeXml(baseVer)} (buffer output) across ${rows.length} prebuilt platforms in nanoseconds per operation (lower is better).</desc>`);
+  lines.push(`  <style>`);
+  lines.push(`    text { font-family: ${SVG_FONT}; }`);
+  lines.push(`    .title { font-size: 15.5px; font-weight: 700; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .sub { font-size: 11.5px; fill: ${SVG_COLORS.subtext}; }`);
+  lines.push(`    .panel { font-size: 12px; font-weight: 700; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .leg { font-size: 11px; font-weight: 500; fill: ${SVG_COLORS.subtext}; }`);
+  lines.push(`    .plat { font-size: 11.8px; font-weight: 500; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .val-main { font-size: 10.5px; font-weight: 700; fill: ${SVG_COLORS.text}; }`);
+  lines.push(`    .val-speedup { font-size: 10.5px; font-weight: 600; fill: ${SVG_COLORS.current}; }`);
+  lines.push(`    .val-sub { font-size: 10.2px; font-weight: 500; fill: ${SVG_COLORS.subtext}; }`);
+  lines.push(`    .tick { font-size: 10.2px; fill: ${SVG_COLORS.muted}; }`);
+  lines.push(`    .foot { font-size: 10.5px; fill: ${SVG_COLORS.muted}; }`);
+  lines.push(`  </style>`);
+
+  // Card background
+  lines.push(`  <rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="12" fill="${SVG_COLORS.bg}" stroke="${SVG_COLORS.border}" />`);
+
+  // Header
+  lines.push(`  <text x="${padX}" y="30" class="title">Mixed Real-World Keys Latency (${escapeXml(nodeTitle)})</text>`);
+  lines.push(`  <text x="${padX}" y="49" class="sub">1,024 distinct keys (${escapeXml(avgBytesLabel)}: IDs, UUIDs, tokens, URLs) · ns/op — lower is better · ⚠ = IQR &gt; ${LOW_VARIANCE_IQR_MAX}%</text>`);
+
+  // Panel A Header & Legend
+  lines.push(`  <text x="${panelAX}" y="76" class="panel">Integer Output (zero Buffer alloc)</text>`);
+  lines.push(`  <rect x="${panelAX}" y="86" width="10" height="10" rx="2" fill="${SVG_COLORS.current}" />`);
+  lines.push(`  <text x="${panelAX + 15}" y="95" class="leg">XXH3.hashInt</text>`);
+  lines.push(`  <rect x="${panelAX + 106}" y="86" width="10" height="10" rx="2" fill="${SVG_COLORS.crc32}" />`);
+  lines.push(`  <text x="${panelAX + 121}" y="95" class="leg">zlib.crc32</text>`);
+
+  // Panel B Header & Legend
+  lines.push(`  <text x="${panelBX}" y="76" class="panel">Buffer Output (canonical 8-byte)</text>`);
+  lines.push(`  <rect x="${panelBX}" y="86" width="10" height="10" rx="2" fill="${SVG_COLORS.current}" />`);
+  lines.push(`  <text x="${panelBX + 15}" y="95" class="leg">XXH3.hash</text>`);
+  lines.push(`  <rect x="${panelBX + 90}" y="86" width="10" height="10" rx="2" fill="${SVG_COLORS.baseline}" />`);
+  lines.push(`  <text x="${panelBX + 105}" y="95" class="leg">${escapeXml(`v${baseVer} XXH3.hash`)}</text>`);
+
+  // Row striping
+  rows.forEach((_, idx) => {
+    if (idx % 2 === 0) {
+      lines.push(`  <rect x="${padX - 4}" y="${plotTop + idx * rowH}" width="${width - (padX - 4) * 2}" height="${rowH}" rx="4" fill="${SVG_COLORS.stripe}" />`);
+    }
+  });
+
+  // Panel divider
+  lines.push(`  <line x1="${dividerX}" y1="68" x2="${dividerX}" y2="${plotBottom + 20}" stroke="${SVG_COLORS.border}" stroke-width="1" />`);
+
+  // Panel A gridlines & ticks
+  for (const t of scaleA.ticks) {
+    const x = xA(t);
+    const isZero = t === 0;
+    lines.push(`  <line x1="${x.toFixed(1)}" y1="${plotTop}" x2="${x.toFixed(1)}" y2="${plotBottom}" stroke="${isZero ? SVG_COLORS.axis : SVG_COLORS.grid}" stroke-width="1"${isZero ? '' : ' stroke-dasharray="3 3"'} />`);
+    const tickLabel = t === scaleA.max ? `${t} ns` : String(t);
+    lines.push(`  <text x="${x.toFixed(1)}" y="${plotBottom + 16}" text-anchor="middle" class="tick">${escapeXml(tickLabel)}</text>`);
+  }
+
+  // Panel B gridlines & ticks
+  for (const t of scaleB.ticks) {
+    const x = xB(t);
+    const isZero = t === 0;
+    lines.push(`  <line x1="${x.toFixed(1)}" y1="${plotTop}" x2="${x.toFixed(1)}" y2="${plotBottom}" stroke="${isZero ? SVG_COLORS.axis : SVG_COLORS.grid}" stroke-width="1"${isZero ? '' : ' stroke-dasharray="3 3"'} />`);
+    const tickLabel = t === scaleB.max ? `${t} ns` : String(t);
+    lines.push(`  <text x="${x.toFixed(1)}" y="${plotBottom + 16}" text-anchor="middle" class="tick">${escapeXml(tickLabel)}</text>`);
+  }
+
+  // Bars & labels
+  rows.forEach((r, idx) => {
+    const rowY = plotTop + idx * rowH;
+    lines.push(`  <text x="${labelX}" y="${rowY + 22.5}" text-anchor="end" class="plat">${escapeXml(r.platform)}</text>`);
+
+    // Panel A: XXH3.hashInt vs zlib.crc32
+    if (r.intCur && r.intCur.median_ns != null) {
+      const bw = Math.max(2, (r.intCur.median_ns / scaleA.max) * panelAW);
+      const warn = r.intCur.noisy ? '⚠' : '';
+      lines.push(`  <rect x="${panelAX}" y="${rowY + 6}" width="${bw.toFixed(1)}" height="11" rx="2.5" fill="${SVG_COLORS.current}" />`);
+      lines.push(`  <text x="${(panelAX + bw + 5).toFixed(1)}" y="${rowY + 15}" class="val-main">${escapeXml(`${r.intCur.median_ns.toFixed(1)}${warn} ns`)}</text>`);
+    }
+    if (r.intCrc && r.intCrc.median_ns != null) {
+      const bw = Math.max(2, (r.intCrc.median_ns / scaleA.max) * panelAW);
+      const warn = r.intCrc.noisy ? '⚠' : '';
+      lines.push(`  <rect x="${panelAX}" y="${rowY + 20}" width="${bw.toFixed(1)}" height="10" rx="2.5" fill="${SVG_COLORS.crc32}" />`);
+      lines.push(`  <text x="${(panelAX + bw + 5).toFixed(1)}" y="${rowY + 28.5}" class="val-sub">${escapeXml(`${r.intCrc.median_ns.toFixed(1)}${warn} ns`)}</text>`);
+    }
+
+    // Panel B: XXH3.hash vs v2.1.2 XXH3.hash
+    if (r.bufCur && r.bufCur.median_ns != null) {
+      const bw = Math.max(2, (r.bufCur.median_ns / scaleB.max) * panelBW);
+      const warn = r.bufCur.noisy ? '⚠' : '';
+      const ratioStr =
+        r.bufBase && r.bufBase.median_ns > 0 && r.bufCur.median_ns > 0
+          ? ` (${(r.bufBase.median_ns / r.bufCur.median_ns).toFixed(1)}×)`
+          : '';
+      lines.push(`  <rect x="${panelBX}" y="${rowY + 6}" width="${bw.toFixed(1)}" height="11" rx="2.5" fill="${SVG_COLORS.current}" />`);
+      lines.push(`  <text x="${(panelBX + bw + 5).toFixed(1)}" y="${rowY + 15}" class="val-main">${escapeXml(`${r.bufCur.median_ns.toFixed(1)}${warn} ns`)}${ratioStr ? `<tspan class="val-speedup">${escapeXml(ratioStr)}</tspan>` : ''}</text>`);
+    }
+    if (r.bufBase && r.bufBase.median_ns != null) {
+      const bw = Math.max(2, (r.bufBase.median_ns / scaleB.max) * panelBW);
+      const warn = r.bufBase.noisy ? '⚠' : '';
+      lines.push(`  <rect x="${panelBX}" y="${rowY + 20}" width="${bw.toFixed(1)}" height="10" rx="2.5" fill="${SVG_COLORS.baseline}" />`);
+      lines.push(`  <text x="${(panelBX + bw + 5).toFixed(1)}" y="${rowY + 28.5}" class="val-sub">${escapeXml(`${r.bufBase.median_ns.toFixed(1)}${warn} ns`)}</text>`);
+    }
+  });
+
+  // Footer
+  lines.push(`  <text x="${padX}" y="${height - 14}" class="foot">Apples-to-apples by output contract · Median of ${measuredRuns} interleaved rounds with GC barriers · xxHash v0.8.4</text>`);
+  lines.push('</svg>\n');
+  return lines.join('\n');
 }
 
 function loadRuns(dir) {
@@ -471,40 +794,42 @@ const completenessIssues = validateCompleteness(benchmarks, baseAudit, compareAu
 });
 
 // ── README / Headline Markdown (full hash family, apples-to-apples, realistic distinct inputs) ──
-let md = '## Benchmark Results\n\n';
-md += `> Compiled consistently with Clang across all 8 prebuilt platforms (Node.js LTS headline; median of ${sampleMeta.measuredRuns || 7} interleaved rounds with GC barriers; \`⚠\` marks cells with IQR > ${LOW_VARIANCE_IQR_MAX}%). Baselines: published \`xxhash-addon@${baselineVersion}\` and built-in \`zlib.crc32\`. All inputs use deterministic distinct-key corpora and a 32 MB distinct-chunk streaming slab (no single-buffer L1 replay).\n\n`;
-
+const generatedAt = new Date().toISOString();
+const measuredRuns = sampleMeta.measuredRuns || 7;
 const mixedKeyEntry = headlineBenches
   .map((b) => findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'current', 'xxh3', 'buffer'))
   .find(Boolean);
 const mixedKeyAvgLabel = mixedKeyEntry && mixedKeyEntry.bytes ? `avg ${Math.round(mixedKeyEntry.bytes)} B` : 'avg ~46 B';
 
-md += `### Mixed Real-World Keys Latency — Buffer Output (1,024 distinct keys, ${mixedKeyAvgLabel}, ns/op — lower is better)\n\n`;
-md += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | Speedup vs v${baselineVersion} (32 / 64 / 3 / 128) |\n`;
-md += '|----------|----------|------|------:|------:|-----:|-------:|-----------------------------------------:|\n';
+const headlineIntro = `> Compiled consistently with Clang across all ${headlineBenches.length} prebuilt platforms (${headlineNodeTitle(headlineBenches)} headline; median of ${measuredRuns} interleaved rounds with GC barriers; \`⚠\` marks cells with IQR > ${LOW_VARIANCE_IQR_MAX}%). Baselines: published \`xxhash-addon@${baselineVersion}\` and built-in \`zlib.crc32\`. All inputs use deterministic distinct-key corpora and a 32 MB distinct-chunk streaming slab (no single-buffer L1 replay).\n\n`;
+
+let headlineTables = '';
+headlineTables += `### Mixed Real-World Keys Latency — Buffer Output (1,024 distinct keys, ${mixedKeyAvgLabel}, ns/op — lower is better)\n\n`;
+headlineTables += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | Speedup vs v${baselineVersion} (32 / 64 / 3 / 128) |\n`;
+headlineTables += '|----------|----------|------|------:|------:|-----:|-------:|-----------------------------------------:|\n';
 
 for (const b of headlineBenches) {
   const plat = platformKey(b.metadata);
   const curEntries = ALGORITHMS.map((a) => findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'current', a, 'buffer'));
   const baseEntries = ALGORITHMS.map((a) => findEntry(b, 'workloads', 'mixed_keys_buf_buf_out', 'baseline', a, 'buffer'));
   const speedups = ALGORITHMS.map((_, i) => fmtRatio(baseEntries[i], curEntries[i])).join(' / ');
-  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtNs(e)).join(' | ')} | ${speedups} |\n`;
+  headlineTables += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtNs(e)).join(' | ')} | ${speedups} |\n`;
 }
 
-md += `\n### Mixed Real-World Keys Latency — Integer Output (1,024 distinct keys, ${mixedKeyAvgLabel}, ns/op — lower is better)\n\n`;
-md += '| Platform | Compiler | Node | XXH32 (u32) | XXH64 (u64) | XXH3 (u64) | XXH128 (u128) | zlib.crc32 (u32) |\n';
-md += '|----------|----------|------|------------:|------------:|-----------:|--------------:|-----------------:|\n';
+headlineTables += `\n### Mixed Real-World Keys Latency — Integer Output (1,024 distinct keys, ${mixedKeyAvgLabel}, ns/op — lower is better)\n\n`;
+headlineTables += '| Platform | Compiler | Node | XXH32 (u32) | XXH64 (u64) | XXH3 (u64) | XXH128 (u128) | zlib.crc32 (u32) |\n';
+headlineTables += '|----------|----------|------|------------:|------------:|-----------:|--------------:|-----------------:|\n';
 
 for (const b of headlineBenches) {
   const plat = platformKey(b.metadata);
   const curEntries = ALGORITHMS.map((a) => findEntry(b, 'workloads', 'mixed_keys_buf_int_out', 'current', a, 'int'));
   const crcEntry = findEntry(b, 'workloads', 'mixed_keys_buf_int_out', 'zlib', 'crc32', 'int');
-  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtNs(e)).join(' | ')} | ${fmtNs(crcEntry)} |\n`;
+  headlineTables += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtNs(e)).join(' | ')} | ${fmtNs(crcEntry)} |\n`;
 }
 
-md += '\n### Distinct-Data Streaming Throughput (32 MB slab, 64 KB × 512 distinct chunks, GB/s — higher is better)\n\n';
-md += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | v${baselineVersion} (32 / 64 / 3 / 128) | zlib.crc32 |\n`;
-md += '|----------|----------|------|------:|------:|-----:|-------:|--------------------------------:|-----------:|\n';
+headlineTables += '\n### Distinct-Data Streaming Throughput (32 MB slab, 64 KB × 512 distinct chunks, GB/s — higher is better)\n\n';
+headlineTables += `| Platform | Compiler | Node | XXH32 | XXH64 | XXH3 | XXH128 | v${baselineVersion} (32 / 64 / 3 / 128) | zlib.crc32 |\n`;
+headlineTables += '|----------|----------|------|------:|------:|-----:|-------:|--------------------------------:|-----------:|\n';
 
 for (const b of headlineBenches) {
   const plat = platformKey(b.metadata);
@@ -512,10 +837,10 @@ for (const b of headlineBenches) {
   const baseEntries = ALGORITHMS.map((a) => findEntry(b, 'streaming', 'stream_32mb_64KB', 'baseline', a, 'stream_buffer'));
   const crcEntry = findEntry(b, 'streaming', 'stream_32mb_64KB', 'zlib', 'crc32', 'stream_int');
   const baseCell = baseEntries.map((e) => fmtGbps(e, false)).join(' / ');
-  md += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtGbps(e)).join(' | ')} | ${baseCell} | ${fmtGbps(crcEntry)} |\n`;
+  headlineTables += `| ${platformLabel(plat)} | ${compilerShort(b.metadata.compiler)} | v${nodeMajor(b.metadata)} | ${curEntries.map((e) => fmtGbps(e)).join(' | ')} | ${baseCell} | ${fmtGbps(crcEntry)} |\n`;
 }
 
-md += `\n*Generated at ${new Date().toISOString()} with xxHash v0.8.4*\n`;
+const md = `## Benchmark Results\n\n${headlineIntro}${headlineTables}\n*Generated at ${generatedAt} with xxHash v0.8.4*\n`;
 
 // ── Detailed Job Summary Markdown ──
 let detail = '';
@@ -842,6 +1167,15 @@ const regressionFailed = failOnRegressionPct != null && failOnRegressionPct > 0 
 const completenessFailed = completenessIssues.length > 0;
 const gateFailed = regressionFailed || completenessFailed;
 
+if (chartsDir && !gateFailed) {
+  fs.mkdirSync(chartsDir, { recursive: true });
+  const streamSvgPath = path.join(chartsDir, 'benchmark-streaming.svg');
+  const latSvgPath = path.join(chartsDir, 'benchmark-latency.svg');
+  fs.writeFileSync(streamSvgPath, buildStreamingChartSvg(headlineBenches, baselineVersion, measuredRuns), 'utf8');
+  fs.writeFileSync(latSvgPath, buildLatencyChartSvg(headlineBenches, baselineVersion, measuredRuns, mixedKeyAvgLabel), 'utf8');
+  console.log('SVG charts written to', chartsDir);
+}
+
 if (readmePath && !gateFailed) {
   const START_MARKER = '<!-- BENCHMARK_RESULTS_START -->';
   const END_MARKER = '<!-- BENCHMARK_RESULTS_END -->';
@@ -853,9 +1187,27 @@ if (readmePath && !gateFailed) {
   if (startIdx === -1 || endIdx === -1) {
     console.error('README markers not found, skipping README update');
   } else {
+    let readmeSection = md;
+    if (chartsDir) {
+      const relDir = path
+        .relative(path.dirname(path.resolve(readmePath)), path.resolve(chartsDir))
+        .split(path.sep)
+        .join('/');
+      const prefix = relDir ? `${relDir}/` : '';
+      const nodeTitle = headlineNodeTitle(headlineBenches);
+      readmeSection =
+        `${headlineIntro}` +
+        `![32 MB Distinct-Chunk Streaming Throughput (${nodeTitle})](${prefix}benchmark-streaming.svg)\n\n` +
+        `![Mixed Real-World Keys Latency (${nodeTitle})](${prefix}benchmark-latency.svg)\n\n` +
+        `<details>\n` +
+        `<summary><strong>Full numeric tables</strong> — all 4 algorithms (XXH32, XXH64, XXH3, XXH128) × ${headlineBenches.length} platforms (${nodeTitle})</summary>\n\n` +
+        `${headlineTables}\n` +
+        `</details>\n\n` +
+        `*Generated at ${generatedAt} with xxHash v0.8.4*\n`;
+    }
     const before = readme.slice(0, startIdx + START_MARKER.length);
     const after = readme.slice(endIdx);
-    fs.writeFileSync(readmePath, before + '\n' + md + '\n' + after, 'utf8');
+    fs.writeFileSync(readmePath, before + '\n' + readmeSection + '\n' + after, 'utf8');
     console.log('README updated at', readmePath);
   }
 }

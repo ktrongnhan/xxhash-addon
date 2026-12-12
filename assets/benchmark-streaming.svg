@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 500" width="860" height="500" role="img" aria-labelledby="stream-title stream-desc">
+  <title id="stream-title">32 MB Distinct-Chunk Streaming Throughput (Node 24 LTS)</title>
+  <desc id="stream-desc">Horizontal grouped bar chart comparing XXH3 streaming throughput against xxhash-addon v2.1.2 and Node.js built-in zlib.crc32 across 8 prebuilt platforms in GB/s (higher is better).</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .title { font-size: 15.5px; font-weight: 700; fill: #0f172a; }
+    .sub { font-size: 11.5px; fill: #475569; }
+    .leg { font-size: 11.5px; font-weight: 500; fill: #0f172a; }
+    .plat { font-size: 12px; font-weight: 500; fill: #0f172a; }
+    .val-main { font-size: 11px; font-weight: 700; fill: #0f172a; }
+    .val-sub { font-size: 10.5px; font-weight: 500; fill: #475569; }
+    .tick { font-size: 10.5px; fill: #64748b; }
+    .foot { font-size: 10.5px; fill: #64748b; }
+  </style>
+  <rect x="0.5" y="0.5" width="859" height="499" rx="12" fill="#ffffff" stroke="#e2e8f0" />
+  <text x="20" y="30" class="title">32 MB Distinct-Chunk Streaming Throughput (Node 24 LTS)</text>
+  <text x="20" y="49" class="sub">64 KB × 512 distinct chunks (no L1 cache replay) · GB/s — higher is better · ⚠ = IQR &gt; 8%</text>
+  <rect x="20" y="62" width="11" height="11" rx="2.5" fill="#2563eb" />
+  <text x="36" y="71.5" class="leg">XXH3</text>
+  <rect x="102" y="62" width="11" height="11" rx="2.5" fill="#64748b" />
+  <text x="118" y="71.5" class="leg">v2.1.2 XXH3</text>
+  <rect x="218" y="62" width="11" height="11" rx="2.5" fill="#f59e0b" />
+  <text x="234" y="71.5" class="leg">zlib.crc32</text>
+  <rect x="16" y="94" width="828" height="44" rx="4" fill="#f8fafc" />
+  <rect x="16" y="182" width="828" height="44" rx="4" fill="#f8fafc" />
+  <rect x="16" y="270" width="828" height="44" rx="4" fill="#f8fafc" />
+  <rect x="16" y="358" width="828" height="44" rx="4" fill="#f8fafc" />
+  <line x1="172.0" y1="94" x2="172.0" y2="446" stroke="#cbd5e1" stroke-width="1" />
+  <text x="172.0" y="462" text-anchor="middle" class="tick">0</text>
+  <line x1="317.5" y1="94" x2="317.5" y2="446" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="317.5" y="462" text-anchor="middle" class="tick">10</text>
+  <line x1="463.0" y1="94" x2="463.0" y2="446" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="463.0" y="462" text-anchor="middle" class="tick">20</text>
+  <line x1="608.5" y1="94" x2="608.5" y2="446" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="608.5" y="462" text-anchor="middle" class="tick">30</text>
+  <line x1="754.0" y1="94" x2="754.0" y2="446" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3 3" />
+  <text x="754.0" y="462" text-anchor="middle" class="tick">40 GB/s</text>
+  <text x="160" y="119.5" text-anchor="end" class="plat">Windows x64</text>
+  <rect x="172" y="99" width="507.4" height="11" rx="2.5" fill="#2563eb" />
+  <text x="685.4" y="108.5" class="val-main">34.87 GB/s</text>
+  <rect x="172" y="112" width="222.4" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="400.4" y="120.0" class="val-sub">15.29</text>
+  <rect x="172" y="123.5" width="86.8" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="264.8" y="131.5" class="val-sub">5.97</text>
+  <text x="160" y="163.5" text-anchor="end" class="plat">macOS arm64</text>
+  <rect x="172" y="143" width="420.0" height="11" rx="2.5" fill="#2563eb" />
+  <text x="598.0" y="152.5" class="val-main">28.87 GB/s</text>
+  <rect x="172" y="156" width="390.8" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="568.8" y="164.0" class="val-sub">26.86⚠</text>
+  <rect x="172" y="167.5" width="287.3" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="465.3" y="175.5" class="val-sub">19.75⚠</text>
+  <text x="160" y="207.5" text-anchor="end" class="plat">Linux arm64 (glibc)</text>
+  <rect x="172" y="187" width="289.8" height="11" rx="2.5" fill="#2563eb" />
+  <text x="467.8" y="196.5" class="val-main">19.92 GB/s</text>
+  <rect x="172" y="200" width="275.1" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="453.1" y="208.0" class="val-sub">18.91</text>
+  <rect x="172" y="211.5" width="52.8" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="230.8" y="219.5" class="val-sub">3.63</text>
+  <text x="160" y="251.5" text-anchor="end" class="plat">Linux arm64 (musl)</text>
+  <rect x="172" y="231" width="286.3" height="11" rx="2.5" fill="#2563eb" />
+  <text x="464.3" y="240.5" class="val-main">19.67 GB/s</text>
+  <rect x="172" y="244" width="278.1" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="456.1" y="252.0" class="val-sub">19.11</text>
+  <rect x="172" y="255.5" width="69.5" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="247.5" y="263.5" class="val-sub">4.78</text>
+  <text x="160" y="295.5" text-anchor="end" class="plat">Linux x64 (musl)</text>
+  <rect x="172" y="275" width="272.7" height="11" rx="2.5" fill="#2563eb" />
+  <text x="450.7" y="284.5" class="val-main">18.74 GB/s</text>
+  <rect x="172" y="288" width="270.9" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="448.9" y="296.0" class="val-sub">18.62</text>
+  <rect x="172" y="299.5" width="51.1" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="229.1" y="307.5" class="val-sub">3.51</text>
+  <text x="160" y="339.5" text-anchor="end" class="plat">Windows arm64</text>
+  <rect x="172" y="319" width="253.8" height="11" rx="2.5" fill="#2563eb" />
+  <text x="431.8" y="328.5" class="val-main">17.45 GB/s</text>
+  <rect x="172" y="332" width="130.6" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="308.6" y="340.0" class="val-sub">8.98</text>
+  <rect x="172" y="343.5" width="63.2" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="241.2" y="351.5" class="val-sub">4.34</text>
+  <text x="160" y="383.5" text-anchor="end" class="plat">Linux x64 (glibc)</text>
+  <rect x="172" y="363" width="237.2" height="11" rx="2.5" fill="#2563eb" />
+  <text x="415.2" y="372.5" class="val-main">16.30 GB/s</text>
+  <rect x="172" y="376" width="212.4" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="390.4" y="384.0" class="val-sub">14.60</text>
+  <rect x="172" y="387.5" width="58.2" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="236.2" y="395.5" class="val-sub">4.00</text>
+  <text x="160" y="427.5" text-anchor="end" class="plat">macOS x64</text>
+  <rect x="172" y="407" width="217.8" height="11" rx="2.5" fill="#2563eb" />
+  <text x="395.8" y="416.5" class="val-main">14.97 GB/s</text>
+  <rect x="172" y="420" width="205.5" height="9.5" rx="2.5" fill="#64748b" />
+  <text x="383.5" y="428.0" class="val-sub">14.13</text>
+  <rect x="172" y="431.5" width="51.4" height="9.5" rx="2.5" fill="#f59e0b" />
+  <text x="229.4" y="439.5" class="val-sub">3.53</text>
+  <text x="20" y="486" class="foot">All 8 prebuilt platforms compiled with Clang · Median of 7 interleaved rounds with GC barriers · xxHash v0.8.4</text>
+</svg>
