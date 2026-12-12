@@ -500,6 +500,8 @@ function buildCorpus() {
 }
 
 // ── Pre-timing zero-cheat correctness verification ──
+// Verifies actual timed samples across every one-shot size, streaming boundary,
+// workload corpus, binary view, and seeded/secret facade before starting any clock.
 async function verifyCompetitors(competitors, corpus) {
   const emptyRefHex = {
     xxh32: '02cc5d05',
@@ -507,95 +509,304 @@ async function verifyCompetitors(competitors, corpus) {
     xxh3: '2d06800538d394c2',
     xxh128: '99aa06d3014798d86001c324468d497f'
   };
-  const emptyBuf = Buffer.alloc(0);
-  const sampleStr = 'héllo 日本語 🚀 verification-vector-2026';
-  const sampleStrBuf = Buffer.from(sampleStr, 'utf8');
-  const sample64k = corpus.streamingSlabs.get(65536)[0];
   const fourChunks = corpus.streamingSlabs.get(16384).slice(0, 4);
   const fourJoined = Buffer.concat(fourChunks);
+  const mixedChunks = [
+    corpus.oneshotRings.get(16)[0],
+    corpus.oneshotRings.get(64)[0],
+    corpus.oneshotRings.get(256)[0],
+    corpus.oneshotRings.get(1024)[0],
+    corpus.oneshotRings.get(4096)[0]
+  ];
+  const mixedJoined = Buffer.concat(mixedChunks);
+  const consSample = `req:42:user:17:tenant:3`;
 
-  // Reference digests from the first competitor implementing each xxhash algorithm.
+  const workloadStrSamples = [
+    ['verify_utf8', 'héllo 日本語 🚀 verification-vector-2026'],
+    ['mixed_keys_0', corpus.mixedKeyStrings[0]],
+    ['mixed_keys_1', corpus.mixedKeyStrings[1]],
+    ['json_0', corpus.jsonStrings[0]],
+    ['utf8_multi_0', corpus.utf8MultiStrings[0]],
+    ['cons_string', consSample],
+    ['doc32k_0', corpus.doc32kStrings[0]],
+    ['doc128k_0', corpus.doc128kStrings[0]]
+  ];
+
+  // Build binary view samples at both timed view sizes (64 B and 64 KB).
+  const viewSamplesBySize = new Map();
+  for (const size of [64, 65536]) {
+    const src = corpus.oneshotRings.get(size)[0];
+    const backing = new ArrayBuffer(size + 16);
+    new Uint8Array(backing).set(src, 8);
+    const ab = new ArrayBuffer(size);
+    new Uint8Array(ab).set(src);
+    const sab = new SharedArrayBuffer(size);
+    new Uint8Array(sab).set(src);
+    viewSamplesBySize.set(size, {
+      Buffer: src,
+      Uint8Array: new Uint8Array(ab),
+      'Uint8Array(offset)': new Uint8Array(backing, 8, size),
+      Int32Array: new Int32Array(backing, 8, size >> 2),
+      DataView: new DataView(backing, 8, size),
+      ArrayBuffer: ab,
+      SharedArrayBuffer: sab
+    });
+  }
+
+  const secret192 = Buffer.alloc(192);
+  createPrng(0x5ec5e7).fillBuffer(secret192);
+  const seed4 = Buffer.from([0x00, 0x00, 0x00, 0x2a]); // 42 BE
+  const seed8 = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a]); // 42n BE
+
+  function toBig(val) {
+    return typeof val === 'bigint' ? val : BigInt(val >>> 0);
+  }
+
+  // Verify all 4 xxHash algorithms across every timed input size, corpus, view, and facade.
   for (const algo of ALGORITHMS) {
     const impls = competitors.filter((c) => c.algorithms[algo]);
     assert.ok(impls.length > 0, `No competitor registered for ${algo}`);
 
-    let expected64kHex = null;
-    let expectedStrHex = null;
+    // 1. Every timed one-shot size (up to 2 distinct inputs per ring).
+    for (const size of ONESHOT_SIZES) {
+      const ring = corpus.oneshotRings.get(size);
+      const sampleCount = ring.length > 1 ? 2 : 1;
+      for (let idx = 0; idx < sampleCount; idx++) {
+        const sample = ring[idx];
+        const tag = `${sizeLabel(size)}[${idx}]`;
+        let expectedHex = size === 0 ? emptyRefHex[algo] : null;
+        let expectedBig = expectedHex !== null ? BigInt('0x' + expectedHex) : null;
+
+        for (const comp of impls) {
+          const api = comp.algorithms[algo];
+          if (api.hashBuffer) {
+            const gotHex = api.hashBuffer.fn(sample).toString('hex');
+            if (expectedHex === null) {
+              expectedHex = gotHex;
+              expectedBig = BigInt('0x' + gotHex);
+            } else {
+              assert.strictEqual(gotHex, expectedHex, `${comp.id}.${algo}.hashBuffer(${tag}) mismatch`);
+            }
+          }
+          if (api.hashHex) {
+            const gotHex = api.hashHex.fn(sample);
+            if (expectedHex === null) {
+              expectedHex = gotHex;
+              expectedBig = BigInt('0x' + gotHex);
+            } else {
+              assert.strictEqual(gotHex, expectedHex, `${comp.id}.${algo}.hashHex(${tag}) mismatch`);
+            }
+          }
+          if (api.hashInt) {
+            const gotBig = toBig(api.hashInt.fn(sample));
+            if (expectedBig === null) {
+              expectedBig = gotBig;
+            } else {
+              assert.strictEqual(gotBig, expectedBig, `${comp.id}.${algo}.hashInt(${tag}) mismatch`);
+            }
+          }
+          // Cross-check one-shot against split-chunk streaming for <= 64 KB so a broken
+          // size-specific fast path is caught even without a second competitor loaded.
+          if (idx === 0 && size > 0 && size <= 65536 && api.createStreaming) {
+            const h = api.createStreaming();
+            const mid = size >>> 1;
+            h.reset();
+            h.update(sample.subarray(0, mid));
+            h.update(sample.subarray(mid));
+            if (h.digestBuffer && expectedHex !== null) {
+              assert.strictEqual(
+                h.digestBuffer().toString('hex'),
+                expectedHex,
+                `${comp.id}.${algo} streaming split(${tag}) != one-shot`
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Every Suite 3 string & buffer workload sample.
+    for (const [name, str] of workloadStrSamples) {
+      const utf8Buf = Buffer.from(str, 'utf8');
+      let expectedHex = null;
+      let expectedBig = null;
+      for (const comp of impls) {
+        const api = comp.algorithms[algo];
+        if (api.hashBuffer) {
+          const bufHex = api.hashBuffer.fn(utf8Buf).toString('hex');
+          if (expectedHex === null) {
+            expectedHex = bufHex;
+            expectedBig = BigInt('0x' + bufHex);
+          } else {
+            assert.strictEqual(bufHex, expectedHex, `${comp.id}.${algo}.hashBuffer(${name}) mismatch`);
+          }
+        }
+        if (api.hashStringBuffer) {
+          const strHex = api.hashStringBuffer.fn(str).toString('hex');
+          assert.strictEqual(strHex, expectedHex, `${comp.id}.${algo}.hashStringBuffer(${name}) mismatch`);
+        }
+        if (api.hashStringInt) {
+          assert.strictEqual(
+            toBig(api.hashStringInt.fn(str)),
+            expectedBig,
+            `${comp.id}.${algo}.hashStringInt(${name}) mismatch`
+          );
+        }
+      }
+    }
+
+    // 3. Streaming (multi-chunk 64 KB + irregular sizes + reset reuse + clone) & async streams.
     let expectedFourHex = null;
+    let expectedMixedHex = null;
+    for (const comp of impls) {
+      const api = comp.algorithms[algo];
+      if (api.hashBuffer) {
+        const hexFour = api.hashBuffer.fn(fourJoined).toString('hex');
+        if (expectedFourHex === null) expectedFourHex = hexFour;
+        else assert.strictEqual(hexFour, expectedFourHex, `${comp.id}.${algo}.hashBuffer(fourJoined) mismatch`);
+
+        const hexMixed = api.hashBuffer.fn(mixedJoined).toString('hex');
+        if (expectedMixedHex === null) expectedMixedHex = hexMixed;
+        else assert.strictEqual(hexMixed, expectedMixedHex, `${comp.id}.${algo}.hashBuffer(mixedJoined) mismatch`);
+      }
+    }
 
     for (const comp of impls) {
       const api = comp.algorithms[algo];
-
-      if (api.hashBuffer) {
-        const emptyHex = api.hashBuffer.fn(emptyBuf).toString('hex');
-        assert.strictEqual(emptyHex, emptyRefHex[algo], `${comp.id}.${algo}.hashBuffer("") mismatch`);
-
-        const hex64k = api.hashBuffer.fn(sample64k).toString('hex');
-        if (expected64kHex === null) expected64kHex = hex64k;
-        else assert.strictEqual(hex64k, expected64kHex, `${comp.id}.${algo}.hashBuffer(64KB) parity mismatch`);
-
-        const hexFour = api.hashBuffer.fn(fourJoined).toString('hex');
-        if (expectedFourHex === null) expectedFourHex = hexFour;
-        else assert.strictEqual(hexFour, expectedFourHex, `${comp.id}.${algo}.hashBuffer(joined) parity mismatch`);
-      }
-
-      if (api.hashHex) {
-        assert.strictEqual(api.hashHex.fn(emptyBuf), emptyRefHex[algo], `${comp.id}.${algo}.hashHex("") mismatch`);
-        if (expected64kHex !== null) {
-          assert.strictEqual(api.hashHex.fn(sample64k), expected64kHex, `${comp.id}.${algo}.hashHex(64KB) mismatch`);
-        }
-      }
-
-      if (api.hashInt && api.hashBuffer) {
-        const expectedBig = BigInt('0x' + api.hashBuffer.fn(sample64k).toString('hex'));
-        const got = api.hashInt.fn(sample64k);
-        const gotBig = typeof got === 'bigint' ? got : BigInt(got >>> 0);
-        assert.strictEqual(gotBig, expectedBig, `${comp.id}.${algo}.hashInt(64KB) mismatch`);
-      }
-
-      if (api.hashStringBuffer) {
-        const hexStr = api.hashStringBuffer.fn(sampleStr).toString('hex');
-        if (api.hashBuffer) {
-          assert.strictEqual(hexStr, api.hashBuffer.fn(sampleStrBuf).toString('hex'),
-            `${comp.id}.${algo}.hashStringBuffer != Buffer.from`);
-        }
-        if (expectedStrHex === null) expectedStrHex = hexStr;
-        else assert.strictEqual(hexStr, expectedStrHex, `${comp.id}.${algo}.hashStringBuffer parity mismatch`);
-      }
-
-      if (api.hashStringInt && api.hashInt) {
-        assert.strictEqual(api.hashStringInt.fn(sampleStr), api.hashInt.fn(sampleStrBuf),
-          `${comp.id}.${algo}.hashStringInt != Buffer.from`);
-      }
-
       if (api.createStreaming) {
         const h = api.createStreaming();
         h.reset();
         for (const ch of fourChunks) h.update(ch);
-        if (h.digestBuffer && expectedFourHex !== null) {
-          assert.strictEqual(h.digestBuffer().toString('hex'), expectedFourHex,
-            `${comp.id}.${algo} streaming digestBuffer mismatch`);
+        if (h.digestBuffer) {
+          assert.strictEqual(h.digestBuffer().toString('hex'), expectedFourHex, `${comp.id}.${algo} streaming(4x16KB) mismatch`);
+        }
+        if (h.digestInt) {
+          assert.strictEqual(toBig(h.digestInt()), BigInt('0x' + expectedFourHex), `${comp.id}.${algo} streaming digestInt mismatch`);
+        }
+        // Reset reuse with irregular chunk sizes.
+        h.reset();
+        for (const ch of mixedChunks) h.update(ch);
+        if (h.digestBuffer) {
+          assert.strictEqual(h.digestBuffer().toString('hex'), expectedMixedHex, `${comp.id}.${algo} streaming(reset+mixed) mismatch`);
+        }
+        if (typeof h.clone === 'function') {
+          h.reset();
+          h.update(mixedChunks[0]);
+          const cloned = h.clone();
+          for (let i = 1; i < mixedChunks.length; i++) {
+            h.update(mixedChunks[i]);
+            cloned.update(mixedChunks[i]);
+          }
+          const clonedDigest = typeof cloned.digestBuffer === 'function' ? cloned.digestBuffer() : cloned.digest();
+          assert.strictEqual(
+            clonedDigest.toString('hex'),
+            expectedMixedHex,
+            `${comp.id}.${algo} streaming clone() mismatch`
+          );
         }
       }
 
-      if (api.hashStreamBuffer && expectedFourHex !== null) {
+      if (api.hashStreamBuffer) {
         const got = await api.hashStreamBuffer.fn(Readable.from(fourChunks));
-        assert.strictEqual(got.toString('hex'), expectedFourHex,
-          `${comp.id}.${algo} hashStreamBuffer mismatch`);
+        assert.strictEqual(got.toString('hex'), expectedFourHex, `${comp.id}.${algo} hashStreamBuffer mismatch`);
+      }
+      if (api.hashStreamInt) {
+        const got = await api.hashStreamInt.fn(Readable.from(fourChunks));
+        assert.strictEqual(toBig(got), BigInt('0x' + expectedFourHex), `${comp.id}.${algo} hashStreamInt mismatch`);
+      }
+    }
+
+    // 4. Binary input views (every view in supportedViews must match Buffer at 64 B and 64 KB).
+    for (const comp of impls) {
+      const api = comp.algorithms[algo];
+      if (!api.hashInt || !api.supportedViews) continue;
+      for (const [size, views] of viewSamplesBySize) {
+        const expectedBig = toBig(api.hashInt.fn(views.Buffer));
+        for (const viewName of api.supportedViews) {
+          assert.strictEqual(
+            toBig(api.hashInt.fn(views[viewName])),
+            expectedBig,
+            `${comp.id}.${algo}.hashInt(${viewName} ${sizeLabel(size)}) mismatch`
+          );
+        }
+      }
+    }
+
+    // 5. Seeded & secret facades (both <= 240 B and > 240 B paths).
+    const seedVal = algo === 'xxh32' ? 42 : 42n;
+    const seedBuf = algo === 'xxh32' ? seed4 : seed8;
+    for (const size of [64, 65536]) {
+      const sample = corpus.oneshotRings.get(size)[0];
+      let expectedSeededHex = null;
+      for (const comp of impls) {
+        const api = comp.algorithms[algo];
+        if (api.createStreaming) {
+          const hs = api.createStreaming(seedBuf);
+          hs.update(sample);
+          if (hs.digestBuffer) {
+            const hex = hs.digestBuffer().toString('hex');
+            if (expectedSeededHex === null) expectedSeededHex = hex;
+            else assert.strictEqual(hex, expectedSeededHex, `${comp.id}.${algo} seeded stream(${sizeLabel(size)}) mismatch`);
+          }
+        }
+      }
+      for (const comp of impls) {
+        const api = comp.algorithms[algo];
+        if (api.withSeed && expectedSeededHex !== null) {
+          const bound = api.withSeed(seedVal);
+          assert.strictEqual(bound.hash(sample).toString('hex'), expectedSeededHex, `${comp.id}.${algo}.withSeed.hash(${sizeLabel(size)}) mismatch`);
+          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + expectedSeededHex), `${comp.id}.${algo}.withSeed.hashInt(${sizeLabel(size)}) mismatch`);
+          assert.strictEqual(bound.hashHex(sample), expectedSeededHex, `${comp.id}.${algo}.withSeed.hashHex(${sizeLabel(size)}) mismatch`);
+        }
+        if (api.withSecret) {
+          const bound = api.withSecret(secret192);
+          const hex = bound.hash(sample).toString('hex');
+          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + hex), `${comp.id}.${algo}.withSecret(${sizeLabel(size)}) int/buf mismatch`);
+        }
+        if (api.withSecretAndSeed) {
+          const bound = api.withSecretAndSeed(secret192, 42n);
+          const hex = bound.hash(sample).toString('hex');
+          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + hex), `${comp.id}.${algo}.withSecretAndSeed(${sizeLabel(size)}) int/buf mismatch`);
+        }
       }
     }
   }
 
-  // Verify CRC32 competitors against standard IEEE CRC-32 check value ("123456789" -> 0xcbf43926).
+  // Verify CRC32 competitors against IEEE CRC-32 check value plus timed sizes, views, and strings.
   for (const comp of competitors) {
     const api = comp.algorithms.crc32;
     if (!api) continue;
     const checkBuf = Buffer.from('123456789');
     if (api.hashInt) {
       assert.strictEqual(api.hashInt.fn(checkBuf), 0xcbf43926, `${comp.id}.crc32 check vector mismatch`);
+      assert.strictEqual(api.hashInt.fn(Buffer.alloc(0)), 0, `${comp.id}.crc32 empty vector mismatch`);
+      for (const size of ONESHOT_SIZES) {
+        const sample = corpus.oneshotRings.get(size)[0];
+        const expected = zlib.crc32(sample);
+        assert.strictEqual(api.hashInt.fn(sample), expected, `${comp.id}.crc32(${sizeLabel(size)}) mismatch`);
+      }
+      if (api.supportedViews) {
+        for (const [size, views] of viewSamplesBySize) {
+          const expected = api.hashInt.fn(views.Buffer);
+          for (const viewName of api.supportedViews) {
+            assert.strictEqual(
+              api.hashInt.fn(views[viewName]),
+              expected,
+              `${comp.id}.crc32(${viewName} ${sizeLabel(size)}) mismatch`
+            );
+          }
+        }
+      }
     }
-    if (api.hashStringInt) {
+    if (api.hashStringInt && api.hashInt) {
       assert.strictEqual(api.hashStringInt.fn('123456789'), 0xcbf43926, `${comp.id}.crc32 string check mismatch`);
+      for (const [name, str] of workloadStrSamples) {
+        assert.strictEqual(
+          api.hashStringInt.fn(str),
+          api.hashInt.fn(Buffer.from(str, 'utf8')),
+          `${comp.id}.crc32.hashStringInt(${name}) mismatch`
+        );
+      }
     }
     if (api.createStreaming) {
       const h = api.createStreaming();
@@ -603,6 +814,9 @@ async function verifyCompetitors(competitors, corpus) {
       h.update(Buffer.from('1234'));
       h.update(Buffer.from('56789'));
       assert.strictEqual(h.digestInt(), 0xcbf43926, `${comp.id}.crc32 streaming check mismatch`);
+      h.reset();
+      for (const ch of fourChunks) h.update(ch);
+      assert.strictEqual(h.digestInt(), zlib.crc32(fourJoined), `${comp.id}.crc32 streaming(4x16KB) mismatch`);
     }
     if (api.hashStreamInt) {
       const got = await api.hashStreamInt.fn(Readable.from([Buffer.from('1234'), Buffer.from('56789')]));
@@ -1219,7 +1433,7 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
         for (const viewName of api.supportedViews) {
           entries.push({
             suite: 'binary_views',
-            scenario: `views_${lbl}_${algo}_${comp.id}`,
+            scenario: `views_${lbl}`,
             competitor: comp.id,
             algorithm: algo,
             contract: 'int',
@@ -1517,6 +1731,54 @@ function detectLibc() {
   }
 }
 
+const ARM_PART_NAMES = {
+  '0x41:0xd03': 'ARM Cortex-A53',
+  '0x41:0xd07': 'ARM Cortex-A57',
+  '0x41:0xd08': 'ARM Cortex-A72',
+  '0x41:0xd09': 'ARM Cortex-A73',
+  '0x41:0xd0a': 'ARM Cortex-A75',
+  '0x41:0xd0b': 'ARM Cortex-A76',
+  '0x41:0xd0c': 'ARM Neoverse-N1',
+  '0x41:0xd40': 'ARM Neoverse-V1',
+  '0x41:0xd49': 'ARM Neoverse-N2',
+  '0x41:0xd4f': 'ARM Neoverse-V2',
+  '0xc0:0xac3': 'Ampere-1',
+  '0xc0:0xac4': 'Ampere-1A'
+};
+
+function parseLinuxCpuInfo(text) {
+  const modelMatch = text.match(/^\s*model name\s*:\s*(.+)$/m);
+  if (modelMatch && modelMatch[1].trim() && modelMatch[1].trim().toLowerCase() !== 'unknown') {
+    return modelMatch[1].trim();
+  }
+  const hwMatch = text.match(/^\s*Hardware\s*:\s*(.+)$/m);
+  if (hwMatch && hwMatch[1].trim()) {
+    return hwMatch[1].trim();
+  }
+  const implMatch = text.match(/^\s*CPU implementer\s*:\s*(0x[0-9a-fA-F]+)/m);
+  const partMatch = text.match(/^\s*CPU part\s*:\s*(0x[0-9a-fA-F]+)/m);
+  if (implMatch && partMatch) {
+    const impl = implMatch[1].toLowerCase();
+    const part = partMatch[1].toLowerCase();
+    return ARM_PART_NAMES[`${impl}:${part}`] || `ARM64 (${impl}:${part})`;
+  }
+  return null;
+}
+
+function detectCpuModel(cpus) {
+  const raw = cpus && cpus.length > 0 && cpus[0].model ? cpus[0].model.trim() : '';
+  if (raw && raw.toLowerCase() !== 'unknown') return raw;
+  if (process.platform === 'linux') {
+    try {
+      const parsed = parseLinuxCpuInfo(fs.readFileSync('/proc/cpuinfo', 'utf8'));
+      if (parsed) return parsed;
+    } catch (_) {
+      // Ignore missing /proc/cpuinfo in restricted environments.
+    }
+  }
+  return 'unknown';
+}
+
 function collectMetadata(competitors) {
   const cpus = os.cpus();
   const libc = detectLibc();
@@ -1531,7 +1793,7 @@ function collectMetadata(competitors) {
     osVersion: os.version(),
     arch: os.arch(),
     libc,
-    cpuModel: cpus.length > 0 ? cpus[0].model : 'unknown',
+    cpuModel: detectCpuModel(cpus),
     cpuCount: cpus.length,
     totalMemMB: Math.round(os.totalmem() / (1024 * 1024)),
     nodeVersion: process.version,
@@ -1585,7 +1847,18 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  ONESHOT_SIZES,
+  createCompetitors,
+  buildCorpus,
+  verifyCompetitors,
+  parseLinuxCpuInfo,
+  detectCpuModel
+};

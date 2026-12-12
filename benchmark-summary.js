@@ -7,12 +7,15 @@ const path = require('path');
 //   node benchmark-summary.js <artifacts-dir> <output-file>
 //     [--markdown-out <path>] [--readme <readme-path>]
 //     [--compare <prev-artifacts-dir>] [--fail-on-regression <pct>]
+//     [--require-full-matrix] [--require-baseline-version <ver>]
 const rawArgs = process.argv.slice(2);
 const positional = [];
 let readmePath = null;
 let markdownOutPath = null;
 let compareDir = null;
 let failOnRegressionPct = null;
+let requireFullMatrix = false;
+let requireBaselineVersion = null;
 
 for (let i = 0; i < rawArgs.length; i++) {
   const arg = rawArgs[i];
@@ -26,6 +29,10 @@ for (let i = 0; i < rawArgs.length; i++) {
     failOnRegressionPct = Number(rawArgs[++i]);
   } else if (arg === '--no-fail-on-regression') {
     failOnRegressionPct = 0;
+  } else if (arg === '--require-full-matrix') {
+    requireFullMatrix = true;
+  } else if (arg === '--require-baseline-version') {
+    requireBaselineVersion = rawArgs[++i];
   } else {
     positional.push(arg);
   }
@@ -36,7 +43,7 @@ const outputFile = positional[1];
 
 if (!artifactsDir || !outputFile) {
   console.error(
-    'Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--markdown-out <path>] [--readme <readme-path>] [--compare <prev-dir>] [--fail-on-regression <pct>]'
+    'Usage: node benchmark-summary.js <artifacts-dir> <output-file> [--markdown-out <path>] [--readme <readme-path>] [--compare <prev-dir>] [--fail-on-regression <pct>] [--require-full-matrix] [--require-baseline-version <ver>]'
   );
   process.exit(1);
 }
@@ -158,10 +165,34 @@ function loadRuns(dir) {
   return runs;
 }
 
+const EXPECTED_NODE_MAJORS = [18, 20, 22, 24, 26];
+const REQUIRED_BASELINE_SUITES = ['oneshot', 'streaming', 'workloads', 'stream_async'];
+
+function expectedMatrixCells() {
+  const cells = [];
+  for (const plat of PLATFORM_ORDER) {
+    for (const major of EXPECTED_NODE_MAJORS) {
+      // Official Node.js win-arm64 binaries start at Node 20.
+      if (plat === 'win32-arm64' && major < 20) continue;
+      cells.push(`${plat}|v${major}`);
+    }
+  }
+  return cells;
+}
+
+function entryKey(e) {
+  const viewPart = e.view_type ? `|view=${e.view_type}` : '';
+  return `${e.suite}|${e.scenario}|${e.competitor}|${e.algorithm}|${e.contract}${viewPart}`;
+}
+
 function indexEntries(run) {
   const map = new Map();
+  const cellLabel = `${platformKey(run.metadata)} v${nodeMajor(run.metadata)}`;
   for (const e of run.entries || []) {
-    const k = `${e.suite}|${e.scenario}|${e.competitor}|${e.algorithm}|${e.contract}`;
+    const k = entryKey(e);
+    if (map.has(k)) {
+      throw new Error(`Duplicate benchmark entry key in ${cellLabel}: ${k}`);
+    }
     map.set(k, e);
   }
   return map;
@@ -185,19 +216,25 @@ function auditAgainstBaseline(runs, thresholdPct) {
   let fasterOrParity = 0;
   const lowVarRegressions = [];
   const highVarWatchlist = [];
+  const perCellStats = new Map();
 
   for (const run of runs) {
     const plat = platformKey(run.metadata);
     const node = nodeMajor(run.metadata);
+    const cellId = `${plat}|v${node}`;
     const idx = indexEntries(run);
+    const stats = { pairs: 0, algos: new Set(), suites: new Set() };
 
     for (const e of run.entries || []) {
       if (e.competitor !== 'baseline') continue;
-      const curKey = `${e.suite}|${e.scenario}|current|${e.algorithm}|${e.contract}`;
+      const curKey = entryKey({ ...e, competitor: 'current' });
       const cur = idx.get(curKey);
       if (!cur) continue;
 
       totalPairs++;
+      stats.pairs++;
+      stats.algos.add(e.algorithm);
+      stats.suites.add(e.suite);
       const ratio = cur.median_ns / e.median_ns;
       const pctSlower = (ratio - 1) * 100;
 
@@ -213,6 +250,7 @@ function auditAgainstBaseline(runs, thresholdPct) {
         node,
         suite: e.suite,
         scenario: e.scenario,
+        view_type: e.view_type || null,
         algorithm: ALGO_DISPLAY[e.algorithm] || e.algorithm,
         contract: e.contract,
         cur_ns: cur.median_ns,
@@ -231,11 +269,13 @@ function auditAgainstBaseline(runs, thresholdPct) {
         highVarWatchlist.push(record);
       }
     }
+
+    perCellStats.set(cellId, stats);
   }
 
   lowVarRegressions.sort((a, b) => b.pct_slower - a.pct_slower);
   highVarWatchlist.sort((a, b) => b.pct_slower - a.pct_slower);
-  return { auditThreshold, totalPairs, fasterOrParity, lowVarRegressions, highVarWatchlist };
+  return { auditThreshold, totalPairs, fasterOrParity, lowVarRegressions, highVarWatchlist, perCellStats };
 }
 
 function auditRunToRun(curRuns, prevRuns, thresholdPct) {
@@ -247,18 +287,22 @@ function auditRunToRun(curRuns, prevRuns, thresholdPct) {
 
   let totalPairs = 0;
   let fasterOrParity = 0;
+  let matchedCells = 0;
   const lowVarRegressions = [];
   const highVarWatchlist = [];
 
   for (const run of curRuns) {
     const plat = platformKey(run.metadata);
     const node = nodeMajor(run.metadata);
+    // Validate uniqueness on the current run as well.
+    indexEntries(run);
     const prevIdx = prevByCell.get(`${plat}|${node}`);
     if (!prevIdx) continue;
+    matchedCells++;
 
     for (const cur of run.entries || []) {
       if (cur.competitor !== 'current') continue;
-      const k = `${cur.suite}|${cur.scenario}|current|${cur.algorithm}|${cur.contract}`;
+      const k = entryKey(cur);
       const prev = prevIdx.get(k);
       if (!prev) continue;
 
@@ -276,6 +320,7 @@ function auditRunToRun(curRuns, prevRuns, thresholdPct) {
         node,
         suite: cur.suite,
         scenario: cur.scenario,
+        view_type: cur.view_type || null,
         algorithm: ALGO_DISPLAY[cur.algorithm] || cur.algorithm,
         contract: cur.contract,
         cur_ns: cur.median_ns,
@@ -298,7 +343,80 @@ function auditRunToRun(curRuns, prevRuns, thresholdPct) {
 
   lowVarRegressions.sort((a, b) => b.pct_slower - a.pct_slower);
   highVarWatchlist.sort((a, b) => b.pct_slower - a.pct_slower);
-  return { auditThreshold, totalPairs, fasterOrParity, lowVarRegressions, highVarWatchlist };
+  return { auditThreshold, totalPairs, fasterOrParity, matchedCells, lowVarRegressions, highVarWatchlist };
+}
+
+function validateCompleteness(runs, baseAudit, compareAudit, opts) {
+  const issues = [];
+  const seenCells = new Map();
+
+  for (const r of runs) {
+    const id = `${platformKey(r.metadata)}|v${nodeMajor(r.metadata)}`;
+    seenCells.set(id, (seenCells.get(id) || 0) + 1);
+  }
+
+  for (const [id, count] of seenCells) {
+    if (count > 1) {
+      issues.push(`Duplicate artifact files for cell ${id} (${count} files)`);
+    }
+  }
+
+  if (opts.requireFullMatrix) {
+    const expected = expectedMatrixCells();
+    const missing = expected.filter((id) => !seenCells.has(id));
+    if (missing.length > 0) {
+      const preview = missing.slice(0, 10).join(', ') + (missing.length > 10 ? ` (+${missing.length - 10} more)` : '');
+      issues.push(`Missing ${missing.length}/${expected.length} expected matrix cell(s): ${preview}`);
+    }
+  }
+
+  const mustHaveBaseline =
+    Boolean(opts.requireBaselineVersion) ||
+    opts.requireFullMatrix ||
+    (opts.failOnRegressionPct != null && opts.failOnRegressionPct > 0 && !opts.compareDir);
+
+  if (mustHaveBaseline) {
+    if (baseAudit.totalPairs === 0) {
+      issues.push('Zero matched baseline pairs audited (baseline competitor missing from artifacts)');
+    } else {
+      for (const r of runs) {
+        const id = `${platformKey(r.metadata)}|v${nodeMajor(r.metadata)}`;
+        const st = baseAudit.perCellStats.get(id);
+        if (!st || st.pairs === 0) {
+          issues.push(`Cell ${id} has zero matched baseline pairs`);
+          continue;
+        }
+        if (opts.requireFullMatrix || opts.requireBaselineVersion) {
+          const missingAlgos = ALGORITHMS.filter((a) => !st.algos.has(a));
+          if (missingAlgos.length > 0) {
+            issues.push(`Cell ${id} missing baseline algorithms: ${missingAlgos.join(', ')}`);
+          }
+          const missingSuites = REQUIRED_BASELINE_SUITES.filter((s) => !st.suites.has(s));
+          if (missingSuites.length > 0) {
+            issues.push(`Cell ${id} missing baseline suites: ${missingSuites.join(', ')}`);
+          }
+        }
+      }
+    }
+  }
+
+  if (opts.requireBaselineVersion) {
+    for (const r of runs) {
+      const id = `${platformKey(r.metadata)}|v${nodeMajor(r.metadata)}`;
+      const got = r.metadata.baselineVersion || 'none';
+      if (got !== opts.requireBaselineVersion) {
+        issues.push(`Cell ${id} baselineVersion=${got}, expected ${opts.requireBaselineVersion}`);
+      }
+    }
+  }
+
+  if (opts.compareDir && compareAudit) {
+    if (compareAudit.totalPairs === 0) {
+      issues.push(`Run-to-run --compare against ${opts.compareDir} matched zero pairs`);
+    }
+  }
+
+  return issues;
 }
 
 function renderAuditTable(rows, limit = 60) {
@@ -312,7 +430,8 @@ function renderAuditTable(rows, limit = 60) {
     const baseVal = r.base_gbps != null && r.suite === 'streaming'
       ? `${r.base_gbps.toFixed(2)} GB/s`
       : `${r.base_ns.toFixed(1)} ns`;
-    out += `| ${platformLabel(r.platform)} | v${r.node} | ${r.suite} | \`${r.scenario}\` | ${r.algorithm} | ${r.contract} | ${curVal} | ${baseVal} | +${r.pct_slower.toFixed(1)}% | ${r.cur_iqr_pct.toFixed(1)}% / ${r.base_iqr_pct.toFixed(1)}% |\n`;
+    const scenarioLabel = r.view_type ? `\`${r.scenario}\` (${r.view_type})` : `\`${r.scenario}\``;
+    out += `| ${platformLabel(r.platform)} | v${r.node} | ${r.suite} | ${scenarioLabel} | ${r.algorithm} | ${r.contract} | ${curVal} | ${baseVal} | +${r.pct_slower.toFixed(1)}% | ${r.cur_iqr_pct.toFixed(1)}% / ${r.base_iqr_pct.toFixed(1)}% |\n`;
   }
   if (rows.length > limit) {
     out += `\n*Showing top ${limit} of ${rows.length} entries.*\n`;
@@ -339,11 +458,17 @@ function pickHeadlineBench(plat) {
 }
 const headlineBenches = allPlatforms.map(pickHeadlineBench).filter(Boolean);
 
-// Run audits
+// Run audits & completeness checks
 const baseAudit = auditAgainstBaseline(benchmarks, failOnRegressionPct || 5);
 const compareAudit = prevBenchmarks
   ? auditRunToRun(benchmarks, prevBenchmarks, failOnRegressionPct || 5)
   : null;
+const completenessIssues = validateCompleteness(benchmarks, baseAudit, compareAudit, {
+  requireFullMatrix,
+  requireBaselineVersion,
+  failOnRegressionPct,
+  compareDir
+});
 
 // ── README / Headline Markdown (full hash family, apples-to-apples, realistic distinct inputs) ──
 let md = '## Benchmark Results\n\n';
@@ -399,9 +524,18 @@ let detail = '';
 detail += `\n## Regression & Variance Audit (vs \`xxhash-addon@${baselineVersion}\`)\n\n`;
 detail += `- **Gate rule:** Fails when \`median\` regresses \`> ${baseAudit.auditThreshold}%\` AND both \`IQR% <= ${LOW_VARIANCE_IQR_MAX}%\` AND interquartile ranges do not overlap (\`current.p25 > baseline.p75\`).\n`;
 detail += `- **Coverage:** ${benchmarks.length} platform × Node cells, **${baseAudit.totalPairs}** apples-to-apples pairs audited across all 4 algorithms (\`XXH32\`, \`XXH64\`, \`XXH3\`, \`XXH128\`).\n`;
+detail += `- **Completeness:** ${completenessIssues.length === 0 ? 'PASS' : `**FAILED (${completenessIssues.length} issue(s))**`}\n`;
 detail += `- **Pass / within threshold:** ${baseAudit.fasterOrParity} / ${baseAudit.totalPairs}\n`;
 detail += `- **Low-variance regressions (> ${baseAudit.auditThreshold}%):** **${baseAudit.lowVarRegressions.length}**\n`;
 detail += `- **High-variance watchlist (> ${baseAudit.auditThreshold}%, noisy or overlapping IQR):** ${baseAudit.highVarWatchlist.length}\n\n`;
+
+if (completenessIssues.length > 0) {
+  detail += '### Completeness Check Failures\n\n';
+  for (const issue of completenessIssues) {
+    detail += `- ${issue}\n`;
+  }
+  detail += '\n';
+}
 
 if (baseAudit.lowVarRegressions.length > 0) {
   detail += `### Low-Variance Regressions (> ${baseAudit.auditThreshold}% vs v${baselineVersion})\n\n`;
@@ -699,12 +833,14 @@ if (markdownOutPath) {
 console.log(`Summary written to ${outputFile} (${(Buffer.byteLength(fullReport, 'utf8') / 1024).toFixed(1)} KB)`);
 console.log(md);
 
-// ── Enforce Regression Gate ──
+// ── Enforce Completeness & Regression Gate ──
 const totalGateFailures =
   baseAudit.lowVarRegressions.length +
   (compareAudit ? compareAudit.lowVarRegressions.length : 0);
 
-const gateFailed = failOnRegressionPct != null && failOnRegressionPct > 0 && totalGateFailures > 0;
+const regressionFailed = failOnRegressionPct != null && failOnRegressionPct > 0 && totalGateFailures > 0;
+const completenessFailed = completenessIssues.length > 0;
+const gateFailed = regressionFailed || completenessFailed;
 
 if (readmePath && !gateFailed) {
   const START_MARKER = '<!-- BENCHMARK_RESULTS_START -->';
@@ -724,9 +860,19 @@ if (readmePath && !gateFailed) {
   }
 }
 
-if (gateFailed) {
+if (completenessFailed) {
+  console.error('\nCOMPLETENESS GATE FAILED:');
+  for (const issue of completenessIssues) {
+    console.error(`  - ${issue}`);
+  }
+}
+
+if (regressionFailed) {
   console.error(
     `\nREGRESSION GATE FAILED: ${totalGateFailures} low-variance cell(s) regressed > ${failOnRegressionPct}% (IQR <= ${LOW_VARIANCE_IQR_MAX}% with non-overlapping p25/p75). See Regression & Variance Audit above.`
   );
+}
+
+if (gateFailed) {
   process.exit(1);
 }

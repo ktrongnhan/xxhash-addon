@@ -7,7 +7,7 @@
   "scripts": {
     "install": "node install.js",
     "test": "node xxhash-addon.test.js",
-    "test:scripts": "node --test scripts/audit-binary.test.js",
+    "test:scripts": "node --test scripts/audit-binary.test.js scripts/benchmark.test.js",
     "audit:binary": "node scripts/audit-binary.js build/Release/addon.node",
     "benchmark": "node --expose-gc benchmark.js",
     "ci:build": "node-gyp rebuild --verbose --ensure --jobs max",

@@ -7,8 +7,12 @@ on:
         description: 'Create a PR to update README.md with the new headline benchmark tables'
         type: boolean
         default: false
+      baseline_version:
+        description: 'Pinned published xxhash-addon npm version to benchmark against'
+        type: string
+        default: '2.1.2'
       fail_on_regression_pct:
-        description: 'Fail summary job if any low-variance cell regresses by more than this % vs v2.1.2 (0 = report only)'
+        description: 'Fail summary job if any low-variance cell regresses by more than this % vs baseline (0 = report only)'
         type: string
         default: '5'
 
@@ -264,11 +268,13 @@ jobs:
           name: bench-prebuild-${{ matrix.platform }}
       - name: Install runtime dependency & published baseline
         shell: bash
+        env:
+          BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
         run: |
           rm -rf build
           npm ci --ignore-scripts
           mkdir -p "$RUNNER_TEMP/baseline"
-          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/baseline" xxhash-addon@latest
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/baseline" "xxhash-addon@${BASELINE_VERSION}"
           node -e "require('./xxhash-addon'); require(process.env.RUNNER_TEMP + '/baseline/node_modules/xxhash-addon');"
       - name: Run benchmark
         shell: bash
@@ -311,12 +317,14 @@ jobs:
         with:
           name: bench-prebuild-${{ matrix.platform }}
       - name: Run benchmark inside Alpine container
+        env:
+          BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
         run: |
           rm -rf build
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${{ matrix.node_version }}-alpine" sh -eu -c '
+          docker run --rm -e BASELINE_VERSION -v "${{ github.workspace }}:/work" -w /work "node:${{ matrix.node_version }}-alpine" sh -eu -c '
             npm ci --ignore-scripts
             mkdir -p /tmp/baseline
-            npm install --no-save --no-audit --no-fund --prefix /tmp/baseline xxhash-addon@latest
+            npm install --no-save --no-audit --no-fund --prefix /tmp/baseline "xxhash-addon@${BASELINE_VERSION}"
             node -e "require(\"./xxhash-addon\"); require(\"/tmp/baseline/node_modules/xxhash-addon\");"
             COMPILER=$(tr -d "\r\n" < bench-meta/compiler.txt)
             BENCHMARK_PLATFORM="${{ matrix.platform }}" \
@@ -352,8 +360,10 @@ jobs:
           pattern: bench-result-*
       - name: Generate summary & run regression gate
         id: summary
+        env:
+          BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
+          THRESHOLD: ${{ inputs.fail_on_regression_pct || '5' }}
         run: |
-          THRESHOLD="${{ inputs.fail_on_regression_pct || '5' }}"
           README_ARGS=""
           if [ "${{ inputs.update_readme }}" = "true" ]; then
             README_ARGS="--readme README.md"
@@ -361,6 +371,8 @@ jobs:
           node benchmark-summary.js benchmark-artifacts "$GITHUB_STEP_SUMMARY" \
             --markdown-out benchmark-summary.md \
             --fail-on-regression "$THRESHOLD" \
+            --require-full-matrix \
+            --require-baseline-version "$BASELINE_VERSION" \
             $README_ARGS
       - name: Upload consolidated summary artifact
         if: always()
