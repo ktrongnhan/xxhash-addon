@@ -1,6 +1,6 @@
 # xxhash-addon
 
-Nanosecond latency, multi GB/s throughput, audited native xxHash (`XXH32`, `XXH64`, `XXH3`, `XXH128`) for Node.js, Bun, and Deno.
+Blazingly fast, audited native xxHash (`XXH32`, `XXH64`, `XXH3`, `XXH128`) for Node.js, Bun, and Deno.
 
 [![npm](https://img.shields.io/npm/v/xxhash-addon)](https://www.npmjs.com/package/xxhash-addon)
 [![license](https://img.shields.io/npm/l/xxhash-addon)](./LICENSE)
