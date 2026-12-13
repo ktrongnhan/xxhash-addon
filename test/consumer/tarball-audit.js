@@ -10,22 +10,10 @@ const { execFileSync } = require('node:child_process');
 const REQUIRED_BASE_FILES = [
   'package/LICENSE',
   'package/README.md',
-  'package/binding.gyp',
   'package/index.d.ts',
-  'package/install.js',
   'package/package.json',
   'package/xxhash-addon.js',
-  'package/src/addon.c',
-  'package/src/algo_ops.c',
-  'package/src/hex_lut.c',
-  'package/src/input.c',
-  'package/src/input.h',
-  'package/src/xxh_core.h',
-  'package/xxHash/LICENSE',
-  'package/xxHash/xxhash.c',
-  'package/xxHash/xxhash.h',
-  'package/xxHash/xxh_x86dispatch.c',
-  'package/xxHash/xxh_x86dispatch.h'
+  'package/xxHash/LICENSE'
 ];
 
 const EXPECTED_PREBUILDS = [
@@ -40,6 +28,10 @@ const EXPECTED_PREBUILDS = [
 ];
 
 const FORBIDDEN_PATTERNS = [
+  /^package\/binding\.gyp$/,
+  /^package\/install\.js$/,
+  /^package\/src\//,
+  /^package\/xxHash\/.*\.[ch]$/,
   /^package\/build\//,
   /^package\/test\//,
   /^package\/scripts\//,
@@ -81,6 +73,11 @@ function listTarball(tarballPath) {
     .filter(Boolean);
 }
 
+function readPackedPackageJson(tarballPath) {
+  const raw = execFileSync('tar', ['-xOzf', tarballPath, 'package/package.json'], { encoding: 'utf8' });
+  return JSON.parse(raw);
+}
+
 function makeCorruptTarball(srcTarball, outTarball) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xxhash-corrupt-tgz-'));
   try {
@@ -90,8 +87,8 @@ function makeCorruptTarball(srcTarball, outTarball) {
     fs.rmSync(prebuildsDir, { recursive: true, force: true });
 
     // Create corrupted (un-loadable) prebuild files for all 8 release targets so
-    // node-gyp-build finds a matching prebuild path, dlopen fails, and install.js MUST
-    // catch the load failure and compile from source.
+    // node-gyp-build finds a matching prebuild path, dlopen fails, and xxhash-addon
+    // throws an actionable error with cause.
     for (const rel of EXPECTED_PREBUILDS) {
       const target = path.join(tmpDir, rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -120,9 +117,24 @@ function auditTarball(opts) {
 
   for (const entry of entries) {
     for (const re of FORBIDDEN_PATTERNS) {
-      assert.ok(!re.test(entry), `Forbidden dev/build file leaked into tarball: ${entry}`);
+      assert.ok(!re.test(entry), `Forbidden dev/build/source file leaked into tarball: ${entry}`);
     }
   }
+
+  const pkgJson = readPackedPackageJson(opts.tarball);
+  const scripts = pkgJson.scripts || {};
+  for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
+    assert.equal(
+      scripts[hook],
+      undefined,
+      `Tarball package.json must not define lifecycle script "${hook}": ${scripts[hook]}`
+    );
+  }
+  assert.equal(
+    pkgJson.preferUnplugged,
+    true,
+    'Tarball package.json must set "preferUnplugged": true for Yarn Berry PnP'
+  );
 
   const prebuildEntries = entries.filter((e) => e.startsWith('package/prebuilds/') && e.endsWith('.node'));
   if (opts.expectPrebuilds) {
@@ -138,7 +150,7 @@ function auditTarball(opts) {
     assert.equal(
       prebuildEntries.length,
       0,
-      `Expected source-only tarball without prebuilds, found: ${prebuildEntries.join(', ')}`
+      `Expected no-prebuilds test tarball, found: ${prebuildEntries.join(', ')}`
     );
   }
 

@@ -284,10 +284,10 @@ jobs:
           rm -f "$TGZ"
 
           rm -rf prebuilds
-          SRC_TGZ=$(npm pack | tail -n 1)
-          mv "$SRC_TGZ" out-test/xxhash-addon-source.tgz
+          UNSUP_TGZ=$(npm pack | tail -n 1)
+          mv "$UNSUP_TGZ" out-test/xxhash-addon-unsupported-platform.tgz
           node test/consumer/tarball-audit.js \
-            --tarball out-test/xxhash-addon-source.tgz \
+            --tarball out-test/xxhash-addon-unsupported-platform.tgz \
             --expect-no-prebuilds
 
           ls -lh out-release/ out-test/

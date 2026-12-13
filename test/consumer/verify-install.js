@@ -17,10 +17,9 @@ const VALID_PMS = new Set(['npm', 'pnpm', 'yarn-classic', 'yarn-pnp', 'yarn-nm',
 const VALID_SCENARIOS = new Set([
   'prebuilt-default',
   'prebuilt-ignore-scripts',
-  'source-fallback',
-  'corrupt-prebuild-fallback',
   'spaces-unicode-prebuilt',
-  'spaces-unicode-source'
+  'unsupported-platform',
+  'corrupt-prebuild'
 ]);
 
 function parseArgs(argv) {
@@ -349,18 +348,77 @@ async function runConsumerChecks(workDir, pm, pmBin, env, runFullSuite) {
   }
 }
 
+const FORBIDDEN_INSTALL_WARNINGS = [
+  /ERR_PNPM_IGNORED_BUILDS/i,
+  /Ignored build scripts/i,
+  /build scripts were ignored/i,
+  /install scripts blocked/i,
+  /blocked \d+ postinstall/i,
+  /lifecycle scripts? (?:were |are )?(?:blocked|ignored|disabled)/i
+];
+
+function assertNoScriptWarnings(installRes, pm, scenario) {
+  const combined = `${installRes.stdout || ''}\n${installRes.stderr || ''}`;
+  for (const re of FORBIDDEN_INSTALL_WARNINGS) {
+    assert.ok(
+      !re.test(combined),
+      `Unexpected blocked-script warning during ${pm} (${scenario}) matching ${re}:\n${combined}`
+    );
+  }
+}
+
+async function verifyLoadFailure(workDir, pm, pmBin, env, scenario) {
+  const cjsCode = [
+    "const assert = require('node:assert/strict');",
+    'let caught = null;',
+    "try { require('xxhash-addon'); } catch (err) { caught = err; }",
+    'assert.ok(caught instanceof Error, "Expected CJS require to throw an Error");',
+    'assert.ok(caught.message.includes(`${process.platform}-${process.arch}`), `Missing platform-arch in message: ${caught.message}`);',
+    'assert.ok(caught.message.includes("xxhash-addon ships prebuilt binaries"), `Missing supported platforms summary: ${caught.message}`);',
+    'assert.ok(caught.message.includes("https://github.com/ktrongnhan/xxhash-addon/issues"), `Missing issues URL: ${caught.message}`);',
+    'assert.ok(caught.cause instanceof Error || (caught.cause && caught.cause.message), `Expected underlying cause on error: ${caught.stack}`);',
+    `console.log('CJS load-failure check PASS (${scenario}): ' + caught.message.split('\\n')[0]);`
+  ].join('\n') + '\n';
+
+  const esmCode = [
+    "import assert from 'node:assert/strict';",
+    'let caught = null;',
+    "try { await import('xxhash-addon'); } catch (err) { caught = err; }",
+    'assert.ok(caught instanceof Error, "Expected ESM import to throw an Error");',
+    'assert.ok(caught.message.includes(`${process.platform}-${process.arch}`), `Missing platform-arch in message: ${caught.message}`);',
+    'assert.ok(caught.message.includes("xxhash-addon ships prebuilt binaries"), `Missing supported platforms summary: ${caught.message}`);',
+    'assert.ok(caught.message.includes("https://github.com/ktrongnhan/xxhash-addon/issues"), `Missing issues URL: ${caught.message}`);',
+    'assert.ok(caught.cause instanceof Error || (caught.cause && caught.cause.message), `Expected underlying cause on error: ${caught.stack}`);',
+    `console.log('ESM load-failure check PASS (${scenario}): ' + caught.message.split('\\n')[0]);`
+  ].join('\n') + '\n';
+
+  fs.writeFileSync(path.join(workDir, '_check_load_fail.cjs'), cjsCode);
+  fs.writeFileSync(path.join(workDir, '_check_load_fail.mjs'), esmCode);
+
+  if (pm === 'yarn-pnp') {
+    await runCmd(pmBin, ['node', '_check_load_fail.cjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['node', '_check_load_fail.mjs'], { cwd: workDir, env });
+  } else if (pm === 'bun') {
+    await runCmd(pmBin, ['run', '_check_load_fail.cjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['run', '_check_load_fail.mjs'], { cwd: workDir, env });
+  } else if (pm === 'deno') {
+    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', '_check_load_fail.cjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', '_check_load_fail.mjs'], { cwd: workDir, env });
+  } else {
+    await runCmd(process.execPath, ['_check_load_fail.cjs'], { cwd: workDir, env });
+    await runCmd(process.execPath, ['_check_load_fail.mjs'], { cwd: workDir, env });
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pmBin = opts.pmBin || defaultPmBin(opts.pm);
 
-  const isPrebuiltScenario =
-    opts.scenario === 'prebuilt-default' ||
-    opts.scenario === 'prebuilt-ignore-scripts' ||
-    opts.scenario === 'spaces-unicode-prebuilt';
+  const expectLoadFailure =
+    opts.scenario === 'unsupported-platform' ||
+    opts.scenario === 'corrupt-prebuild';
   const ignoreScripts = opts.scenario === 'prebuilt-ignore-scripts';
-  const useSpacesUnicode =
-    opts.scenario === 'spaces-unicode-prebuilt' ||
-    opts.scenario === 'spaces-unicode-source';
+  const useSpacesUnicode = opts.scenario === 'spaces-unicode-prebuilt';
 
   const tmpRoot = fs.realpathSync.native(os.tmpdir());
   const baseTmp = fs.mkdtempSync(path.join(tmpRoot, `xxhash-pm-${opts.pm}-`));
@@ -376,7 +434,7 @@ async function main() {
       delete env[key];
     }
   }
-  if (opts.blockCompilers && isPrebuiltScenario) {
+  if (opts.blockCompilers) {
     const blockerDir = createCompilerBlockerDir(baseTmp);
     env.PATH = blockerDir + path.delimiter + (env.PATH || '');
   }
@@ -385,6 +443,7 @@ async function main() {
   try {
     console.log(`\n=== PM=${opts.pm} (${pmBin}) | SCENARIO=${opts.scenario} | DIR=${workDir} ===`);
 
+    let installRes;
     if (opts.pm === 'deno') {
       localRegistry = await startLocalRegistry(opts.tarball);
       env.DENO_DIR = path.join(baseTmp, 'deno-cache');
@@ -402,7 +461,7 @@ async function main() {
         path.join(workDir, 'deno.json'),
         JSON.stringify({ nodeModulesDir: 'auto' }, null, 2) + '\n'
       );
-      await runCmd(pmBin, ['install'], { cwd: workDir, env });
+      installRes = await runCmd(pmBin, ['install'], { cwd: workDir, env });
     } else {
       const spec = getInstallSpec(workDir, opts.tarball);
       fs.writeFileSync(
@@ -413,30 +472,37 @@ async function main() {
       if (opts.pm === 'npm') {
         const args = ['install', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        await runCmd(pmBin, args, { cwd: workDir, env });
+        installRes = await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'pnpm') {
         const args = ['add', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        await runCmd(pmBin, args, { cwd: workDir, env });
+        installRes = await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'yarn-classic') {
-        const args = ['add', spec];
+        const args = ['add', spec, '--cache-folder', path.join(baseTmp, 'yarn-cache')];
         if (ignoreScripts) args.push('--ignore-scripts');
-        await runCmd(pmBin, args, { cwd: workDir, env });
+        installRes = await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'yarn-pnp' || opts.pm === 'yarn-nm') {
         setupYarnModern(workDir, pmBin, opts.pm === 'yarn-pnp' ? 'pnp' : 'node-modules', ignoreScripts);
-        await runCmd(pmBin, ['add', spec], { cwd: workDir, env });
+        installRes = await runCmd(pmBin, ['add', spec], { cwd: workDir, env });
       } else if (opts.pm === 'bun') {
+        env.BUN_INSTALL_CACHE_DIR = path.join(baseTmp, 'bun-cache');
         const args = ['add', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        await runCmd(pmBin, args, { cwd: workDir, env });
+        installRes = await runCmd(pmBin, args, { cwd: workDir, env });
       }
     }
 
-    // Verify whether source compilation happened or prebuild was used directly
-    await verifyBuildArtifactPresence(workDir, opts.pm, pmBin, env, !isPrebuiltScenario);
+    // Zero lifecycle scripts means no PM should ever warn about blocked/ignored build scripts
+    assertNoScriptWarnings(installRes, opts.pm, opts.scenario);
 
-    // Run consumer CJS + ESM import & API tests
-    await runConsumerChecks(workDir, opts.pm, pmBin, env, opts.runFullSuite);
+    // Prebuilds-only tarball must never produce build/Release/addon.node during install
+    await verifyBuildArtifactPresence(workDir, opts.pm, pmBin, env, false);
+
+    if (expectLoadFailure) {
+      await verifyLoadFailure(workDir, opts.pm, pmBin, env, opts.scenario);
+    } else {
+      await runConsumerChecks(workDir, opts.pm, pmBin, env, opts.runFullSuite);
+    }
 
     console.log(`PASS: PM=${opts.pm} | SCENARIO=${opts.scenario}`);
   } finally {

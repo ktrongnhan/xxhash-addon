@@ -1,7 +1,19 @@
 'use strict';
 
 const { types } = require('util');
-const binding = require('node-gyp-build')(__dirname);
+
+let binding;
+try {
+  binding = require('node-gyp-build')(__dirname);
+} catch (err) {
+  const loadError = new Error(
+    `Failed to load native addon for ${process.platform}-${process.arch}: ${err && err.message ? err.message : err}\n` +
+    'xxhash-addon ships prebuilt binaries for Linux (x64/arm64, glibc >= 2.28 and musl), macOS (x64/arm64), and Windows (x64/arm64).\n' +
+    'If your platform is not yet supported, please open an issue at https://github.com/ktrongnhan/xxhash-addon/issues.'
+  );
+  loadError.cause = err;
+  throw loadError;
+}
 
 const { isAnyArrayBuffer, isSharedArrayBuffer } = types;
 

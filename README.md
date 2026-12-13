@@ -8,8 +8,8 @@ Blazingly fast, audited native xxHash (`XXH32`, `XXH64`, `XXH3`, `XXH128`) for N
 [![Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml/badge.svg)](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml)
 
 ## Quick Start
-No-compilation installation on Linux (glibc, musl/Alpine), macOS, Windows, x64 and ARM64.
-Exotic platforms like PowerPC auto fall back to node-gyp.
+Zero-script, no-compilation installation with audited prebuilt binaries for Linux (`glibc >= 2.28` and `musl`/Alpine), macOS, and Windows on `x64` and `arm64`.
+Works out of the box with `npm`, `pnpm` (v10–v12+), `Yarn` (Classic & Berry PnP/`node-modules`), `Bun`, and `Deno` — need another platform? [Open an issue](https://github.com/ktrongnhan/xxhash-addon/issues).
 
 ```bash
 npm install xxhash-addon
@@ -46,7 +46,7 @@ CommonJS works out of the box too: `const { XXHash32, XXHash64, XXHash3, XXHash1
 
 - **Real SIMD, zero shortcuts:** Pure-C99 Node-API v8 (`NAPI_VERSION=8`) wrapper around [xxHash](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, `XXH128`) with runtime AVX2/AVX-512 dispatch on x64 and NEON on ARM64, canonical big-endian output, and zero-`napi_unwrap` 64-byte-aligned streaming states.
 - **Memory-safe & battle-tested:** Always-on C-layer argument, bounds, and seed/secret checks throw clean `TypeError` / `RangeError` exceptions instead of crashing. CI tests official xxHash sanity vectors, `worker_threads`, cross-realm `node:vm`, and ASan/UBSan/LSan sanitizers.
-- **Audited prebuilds, tiny footprint:** Ships prebuilt Clang binaries for all 8 platforms (ABI-audited via [`scripts/audit-binary.js`](./scripts/audit-binary.js)), a single 3 KB runtime dependency ([`node-gyp-build`](https://github.com/prebuild/node-gyp-build), zero transitive deps), automatic source-build fallback, and npm provenance on every release.
+- **Audited prebuilds, zero install scripts:** Ships prebuilt Clang binaries for all 8 platforms (ABI-audited via [`scripts/audit-binary.js`](./scripts/audit-binary.js)), a single 3 KB runtime dependency ([`node-gyp-build`](https://github.com/prebuild/node-gyp-build), zero transitive deps), zero lifecycle scripts (works seamlessly with `pnpm` v10–v12+, `npm`, `Yarn` PnP, `Bun`, and `Deno`), and npm provenance on every release.
 - **Honest, anti-benchmaxxing benchmarks:** Measured across all 4 algorithms × 8 prebuilt platforms × Node 18–26 (39 cells) using deterministic distinct-key corpora and a 32 MB distinct-chunk slab (no single-buffer L1 cache replay), pre-timing digest verification, 7 interleaved rounds with GC barriers, and `⚠` IQR dispersion markers.
 - **Drop-in `v2.x` compatibility:** Runs on Node.js `>=16.0.0`, Bun, and Deno with bundled TypeScript declarations ([`index.d.ts`](./index.d.ts)) and 100% backwards compatibility across `v2.x`.
 
