@@ -1,0 +1,395 @@
+name: Verify Packed Tarballs
+
+on:
+  workflow_call:
+    inputs:
+      fail_fast:
+        description: 'Stop remaining verification jobs immediately on first failure'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  # ─── 1. Compiler-less Linux glibc runtime matrix (Node 16 / glibc 2.28 -> Node 26) ───
+  verify-runtime-linux-glibc:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x64, image: 'node:16-buster-slim', label: 'Node 16 (glibc 2.28)' }
+          - { runner: ubuntu-latest, arch: x64, image: 'node:18-slim', label: 'Node 18' }
+          - { runner: ubuntu-latest, arch: x64, image: 'node:20-slim', label: 'Node 20' }
+          - { runner: ubuntu-latest, arch: x64, image: 'node:22-slim', label: 'Node 22' }
+          - { runner: ubuntu-latest, arch: x64, image: 'node:24-slim', label: 'Node 24' }
+          - { runner: ubuntu-latest, arch: x64, image: 'node:26-slim', label: 'Node 26' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: 'node:16-buster-slim', label: 'Node 16 (glibc 2.28)' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: 'node:18-slim', label: 'Node 18' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: 'node:20-slim', label: 'Node 20' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: 'node:22-slim', label: 'Node 22' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: 'node:24-slim', label: 'Node 24' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, image: 'node:26-slim', label: 'Node 26' }
+    name: Runtime linux-${{ matrix.arch }} glibc ${{ matrix.label }} (no compiler)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Verify prebuilt tarball inside compiler-less ${{ matrix.image }}
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" sh -eu -c '
+            echo "Node: $(node -v) | npm: $(npm -v)"
+            ldd --version | head -n 1 || true
+            if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
+              echo "ERROR: Expected compiler-less container" >&2
+              exit 1
+            fi
+            node test/consumer/verify-install.js \
+              --tarball tarballs/xxhash-addon-prebuilt.tgz \
+              --pm npm \
+              --scenario prebuilt-default \
+              --run-full-suite
+          '
+
+  # ─── 2. Compiler-less Linux musl (Alpine) runtime matrix (Node 16 -> 26) ───
+  verify-runtime-linux-musl:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x64, node_version: 16 }
+          - { runner: ubuntu-latest, arch: x64, node_version: 18 }
+          - { runner: ubuntu-latest, arch: x64, node_version: 20 }
+          - { runner: ubuntu-latest, arch: x64, node_version: 22 }
+          - { runner: ubuntu-latest, arch: x64, node_version: 24 }
+          - { runner: ubuntu-latest, arch: x64, node_version: 26 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, node_version: 16 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, node_version: 18 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, node_version: 20 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, node_version: 22 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, node_version: 24 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, node_version: 26 }
+    name: Runtime linux-${{ matrix.arch }} musl Node ${{ matrix.node_version }} (no compiler)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Verify prebuilt tarball inside compiler-less node:${{ matrix.node_version }}-alpine
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${{ matrix.node_version }}-alpine" sh -eu -c '
+            echo "Node: $(node -v) | npm: $(npm -v)"
+            if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
+              echo "ERROR: Expected compiler-less Alpine container" >&2
+              exit 1
+            fi
+            node test/consumer/verify-install.js \
+              --tarball tarballs/xxhash-addon-prebuilt.tgz \
+              --pm npm \
+              --scenario prebuilt-default \
+              --run-full-suite
+          '
+
+  # ─── 3. macOS & Windows prebuilt runtime matrix (Node 18 -> 26, compilers blocked) ───
+  verify-runtime-darwin-win32:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        include:
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 18 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 20 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 22 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 24 }
+          - { runner: macos-latest, platform: darwin-arm64, node_version: 26 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 18 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 20 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 22 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 24 }
+          - { runner: macos-15-intel, platform: darwin-x64, node_version: 26 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 18 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 20 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 22 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 24 }
+          - { runner: windows-latest, platform: win32-x64, node_version: 26 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 20 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 22 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 24 }
+          - { runner: windows-11-arm, platform: win32-arm64, node_version: 26 }
+    name: Runtime ${{ matrix.platform }} Node ${{ matrix.node_version }} (prebuild)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node_version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Verify prebuilt tarball with compilers blocked
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-prebuilt.tgz \
+            --pm npm \
+            --scenario prebuilt-default \
+            --block-compilers \
+            --run-full-suite
+
+  # ─── 4. Package manager & install scenario matrix (Linux glibc, macOS, Windows) ───
+  verify-pm-host:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        pm_case:
+          - { label: npm-bundled, pm: npm, install_pkg: '', bin_name: npm }
+          - { label: npm-12, pm: npm, install_pkg: 'npm@12', bin_name: npm }
+          - { label: pnpm-10, pm: pnpm, install_pkg: 'pnpm@10', bin_name: pnpm }
+          - { label: pnpm-latest, pm: pnpm, install_pkg: 'pnpm@latest', bin_name: pnpm }
+          - { label: yarn-classic, pm: yarn-classic, install_pkg: 'yarn@1', bin_name: yarn }
+          - { label: yarn-berry-pnp, pm: yarn-pnp, install_pkg: '@yarnpkg/cli-dist', bin_name: yarn }
+          - { label: yarn-berry-nm, pm: yarn-nm, install_pkg: '@yarnpkg/cli-dist', bin_name: yarn }
+          - { label: bun, pm: bun, install_pkg: '', bin_name: bun }
+          - { label: deno, pm: deno, install_pkg: '', bin_name: deno }
+    name: PM ${{ matrix.pm_case.label }} on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - if: matrix.pm_case.pm == 'bun'
+        uses: oven-sh/setup-bun@v2
+
+      - if: matrix.pm_case.pm == 'deno'
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Setup package manager (${{ matrix.pm_case.label }})
+        id: setup-pm
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.pm_case.install_pkg }}" ]; then
+            PM_DIR="$RUNNER_TEMP/pm-tool"
+            mkdir -p "$PM_DIR"
+            npm install --prefix "$PM_DIR" --no-audit --no-fund "${{ matrix.pm_case.install_pkg }}"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/${{ matrix.pm_case.bin_name }}.cmd")"
+            else
+              PM_BIN="$PM_DIR/node_modules/.bin/${{ matrix.pm_case.bin_name }}"
+            fi
+          else
+            PM_BIN="${{ matrix.pm_case.bin_name }}"
+          fi
+          echo "pm_bin=$PM_BIN" >> "$GITHUB_OUTPUT"
+          echo "PM binary: $PM_BIN"
+          "$PM_BIN" --version || true
+
+      - name: Scenario 1 — Prebuilt default install (compilers blocked)
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-prebuilt.tgz \
+            --pm "${{ matrix.pm_case.pm }}" \
+            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --scenario prebuilt-default \
+            --block-compilers
+
+      - name: Scenario 2 — Prebuilt install with --ignore-scripts (compilers blocked)
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-prebuilt.tgz \
+            --pm "${{ matrix.pm_case.pm }}" \
+            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --scenario prebuilt-ignore-scripts \
+            --block-compilers
+
+      - name: Scenario 3 — Source-compile fallback (no prebuilds)
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-source.tgz \
+            --pm "${{ matrix.pm_case.pm }}" \
+            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --scenario source-fallback
+
+      - name: Scenario 4 — Corrupted prebuild recovery fallback
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-corrupt-prebuild.tgz \
+            --pm "${{ matrix.pm_case.pm }}" \
+            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --scenario corrupt-prebuild-fallback
+
+      - name: Scenario 5 — Spaces & Unicode path (prebuilt, compilers blocked)
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-prebuilt.tgz \
+            --pm "${{ matrix.pm_case.pm }}" \
+            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --scenario spaces-unicode-prebuilt \
+            --block-compilers
+
+      - name: Scenario 6 — Spaces & Unicode path (source fallback)
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        run: |
+          node test/consumer/verify-install.js \
+            --tarball tarballs/xxhash-addon-source.tgz \
+            --pm "${{ matrix.pm_case.pm }}" \
+            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --scenario spaces-unicode-source
+
+  # ─── 5. Package manager & install scenario matrix on Alpine musl ───
+  verify-pm-alpine:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        pm_case:
+          - { label: npm-bundled, pm: npm, install_pkg: '', bin_name: npm }
+          - { label: npm-12, pm: npm, install_pkg: 'npm@12', bin_name: npm }
+          - { label: pnpm-10, pm: pnpm, install_pkg: 'pnpm@10', bin_name: pnpm }
+          - { label: pnpm-latest, pm: pnpm, install_pkg: 'pnpm@latest', bin_name: pnpm }
+          - { label: yarn-classic, pm: yarn-classic, install_pkg: 'yarn@1', bin_name: yarn }
+          - { label: yarn-berry-pnp, pm: yarn-pnp, install_pkg: '@yarnpkg/cli-dist', bin_name: yarn }
+          - { label: yarn-berry-nm, pm: yarn-nm, install_pkg: '@yarnpkg/cli-dist', bin_name: yarn }
+    name: PM ${{ matrix.pm_case.label }} on Alpine musl
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Prebuilt scenarios inside compiler-less Alpine (default, --ignore-scripts, spaces/Unicode)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c '
+            if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
+              echo "ERROR: Expected compiler-less Alpine container" >&2
+              exit 1
+            fi
+            PM_BIN="${{ matrix.pm_case.bin_name }}"
+            if [ -n "${{ matrix.pm_case.install_pkg }}" ]; then
+              mkdir -p /tmp/pm-tool
+              npm install --prefix /tmp/pm-tool --no-audit --no-fund "${{ matrix.pm_case.install_pkg }}"
+              PM_BIN="/tmp/pm-tool/node_modules/.bin/${{ matrix.pm_case.bin_name }}"
+            fi
+            "$PM_BIN" --version || true
+            STATUS=0
+            for SCENARIO in prebuilt-default prebuilt-ignore-scripts spaces-unicode-prebuilt; do
+              echo "--- Alpine $SCENARIO ---"
+              node test/consumer/verify-install.js \
+                --tarball tarballs/xxhash-addon-prebuilt.tgz \
+                --pm "${{ matrix.pm_case.pm }}" \
+                --pm-bin "$PM_BIN" \
+                --scenario "$SCENARIO" || STATUS=1
+            done
+            exit $STATUS
+          '
+
+      - name: Source-fallback scenarios inside Alpine with build toolchain (missing, corrupt, spaces/Unicode)
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c '
+            apk add --no-cache python3 make gcc g++ musl-dev
+            PM_BIN="${{ matrix.pm_case.bin_name }}"
+            if [ -n "${{ matrix.pm_case.install_pkg }}" ]; then
+              mkdir -p /tmp/pm-tool
+              npm install --prefix /tmp/pm-tool --no-audit --no-fund "${{ matrix.pm_case.install_pkg }}"
+              PM_BIN="/tmp/pm-tool/node_modules/.bin/${{ matrix.pm_case.bin_name }}"
+            fi
+            STATUS=0
+            node test/consumer/verify-install.js \
+              --tarball tarballs/xxhash-addon-source.tgz \
+              --pm "${{ matrix.pm_case.pm }}" \
+              --pm-bin "$PM_BIN" \
+              --scenario source-fallback || STATUS=1
+            node test/consumer/verify-install.js \
+              --tarball tarballs/xxhash-addon-corrupt-prebuild.tgz \
+              --pm "${{ matrix.pm_case.pm }}" \
+              --pm-bin "$PM_BIN" \
+              --scenario corrupt-prebuild-fallback || STATUS=1
+            node test/consumer/verify-install.js \
+              --tarball tarballs/xxhash-addon-source.tgz \
+              --pm "${{ matrix.pm_case.pm }}" \
+              --pm-bin "$PM_BIN" \
+              --scenario spaces-unicode-source || STATUS=1
+            exit $STATUS
+          '
+
+  # ─── 6. TypeScript matrix + publint + attw ─────────────────────────
+  verify-typescript:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        include:
+          - { os: ubuntu-latest, ts_version: '5', linters: '' }
+          - { os: ubuntu-latest, ts_version: 'latest', linters: '--linters' }
+          - { os: windows-latest, ts_version: 'latest', linters: '' }
+    name: TypeScript (${{ matrix.ts_version }}) on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Run TypeScript consumer matrix & package linters
+        run: |
+          node test/consumer/verify-typescript.js \
+            --tarball tarballs/xxhash-addon-prebuilt.tgz \
+            --ts-version "${{ matrix.ts_version }}" \
+            ${{ matrix.linters }}
+
+  # ─── 7. Real-world ecosystem toolchains & bundlers ─────────────────
+  verify-toolchains:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    name: Toolchains (Node TS, tsx, esbuild, webpack, vitest, jest) on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-tarballs
+          path: tarballs
+
+      - name: Run real-world consumer toolchain matrix
+        run: |
+          node test/consumer/verify-toolchains.js \
+            --tarball tarballs/xxhash-addon-prebuilt.tgz
