@@ -689,9 +689,9 @@ console.log('v2.2 - security hardening (#private, Buffer transfer, detached buff
     assert.strictEqual(XXHash3.hashHex(ab), XXHash3.hashHex(Buffer.alloc(0)));
     assert.strictEqual(XXHash3.hashHex(u8), XXHash3.hashHex(Buffer.alloc(0)));
     assert.strictEqual(new XXHash3().update(u8).digestHex(), XXHash3.hashHex(Buffer.alloc(0)));
-    assert.throws(() => XXHash32.withSeed(ab), RangeError);
+    assert.throws(() => XXHash32.withSeed(ab), TypeError);
     assert.throws(() => XXHash32.withSeed(u8), RangeError);
-    assert.throws(() => XXHash3.withSecret(ab), RangeError);
+    assert.throws(() => XXHash3.withSecret(ab), TypeError);
     assert.throws(() => XXHash3.withSecret(u8), RangeError);
   }
 
