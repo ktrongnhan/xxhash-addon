@@ -19,6 +19,7 @@ jobs:
   # ─── 2. Exhaustive verification of the exact packed release tarball ───
   verify-tarball:
     needs: [build-prebuilds]
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/_verify-tarball.yml
     with:
       fail_fast: false
@@ -82,16 +83,20 @@ jobs:
           arch: ${{ matrix.arch }}
 
       - name: Build native addon from source
+        id: build
         run: npm ci --ignore-scripts && npm run ci:build
 
-      - name: Run unit tests
-        run: npm test
+      - name: Audit compiled binary
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run audit:binary
 
       - name: Verify against upstream xxHash C oracle & xxhsum CLI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node test/oracle/verify-oracle.js
 
-      - name: Audit compiled binary
-        run: npm run audit:binary
+      - name: Run unit tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm test
 
   # ─── 4. Sanitizers & Debug hardening (Linux x64/arm64, macOS x64/arm64, Windows DEBUG=1) ───
   sanitizers:
@@ -122,6 +127,7 @@ jobs:
           arch: ${{ matrix.arch }}
 
       - name: Build instrumented addon (POSIX Clang ASan+UBSan)
+        id: build-posix
         if: matrix.kind != 'win-debug'
         env:
           CC: clang
@@ -133,6 +139,7 @@ jobs:
           npm run debug:build
 
       - name: Build DEBUG=1 addon (Windows MSVC /RTC1 /W4)
+        id: build-win
         if: matrix.kind == 'win-debug'
         env:
           DEBUG: '1'
@@ -140,27 +147,39 @@ jobs:
           npm ci --ignore-scripts
           npx node-gyp rebuild --debug --verbose --ensure --jobs max
 
-      - name: Run full unit + oracle differential suite under sanitizers (Linux)
-        if: matrix.kind == 'linux-asan'
+      - name: Run upstream oracle differential suite under sanitizers (Linux)
+        if: ${{ !cancelled() && matrix.kind == 'linux-asan' && steps.build-posix.outcome == 'success' }}
+        run: |
+          ASAN_LIB=$(clang -print-file-name=libasan.so)
+          LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan \
+            ORACLE_CC=clang node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
+
+      - name: Run unit test suite under sanitizers (Linux)
+        if: ${{ !cancelled() && matrix.kind == 'linux-asan' && steps.build-posix.outcome == 'success' }}
         run: |
           ASAN_LIB=$(clang -print-file-name=libasan.so)
           LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan \
             node --expose-gc xxhash-addon.test.js
-          LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan \
-            ORACLE_CC=clang node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
 
-      - name: Run full unit + oracle differential suite under sanitizers (macOS)
-        if: matrix.kind == 'macos-asan'
+      - name: Run upstream oracle differential suite under sanitizers (macOS)
+        if: ${{ !cancelled() && matrix.kind == 'macos-asan' && steps.build-posix.outcome == 'success' }}
+        run: |
+          ASAN_LIB=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib)
+          DYLD_INSERT_LIBRARIES="$ASAN_LIB" ORACLE_CC=clang node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
+
+      - name: Run unit test suite under sanitizers (macOS)
+        if: ${{ !cancelled() && matrix.kind == 'macos-asan' && steps.build-posix.outcome == 'success' }}
         run: |
           ASAN_LIB=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib)
           DYLD_INSERT_LIBRARIES="$ASAN_LIB" node --expose-gc xxhash-addon.test.js
-          DYLD_INSERT_LIBRARIES="$ASAN_LIB" ORACLE_CC=clang node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
 
-      - name: Run full unit + oracle differential suite under Debug build (Windows)
-        if: matrix.kind == 'win-debug'
-        run: |
-          node --expose-gc xxhash-addon.test.js
-          node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
+      - name: Run upstream oracle differential suite under Debug build (Windows)
+        if: ${{ !cancelled() && matrix.kind == 'win-debug' && steps.build-win.outcome == 'success' }}
+        run: node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
+
+      - name: Run unit test suite under Debug build (Windows)
+        if: ${{ !cancelled() && matrix.kind == 'win-debug' && steps.build-win.outcome == 'success' }}
+        run: node --expose-gc xxhash-addon.test.js
 
   # ─── 5. Repository tooling & release script tests ──────────────────
   scripts-tests:
@@ -172,10 +191,15 @@ jobs:
     name: Script tests on ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Build addon for benchmark script tests
+        run: npm ci --ignore-scripts && npm run ci:build
 
       - name: Run all script tests (POSIX)
         if: matrix.os != 'windows-latest'

@@ -39,7 +39,8 @@ jobs:
         with:
           name: ${{ inputs.metadata_artifact }}
 
-      - name: Build, test, oracle-verify, and audit in manylinux_2_28 (Clang + LLD)
+      - name: Build, audit, oracle-verify, and test in manylinux_2_28 (Clang + LLD)
+        id: build
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
             dnf install -y clang lld
@@ -53,16 +54,22 @@ jobs:
             rm -f "${TARBALL}" SHASUMS256.txt
             npm ci --ignore-scripts
             CC=clang CXX=clang USE_LLD=1 npm run ci:build
-            npm test
-            ORACLE_CC=clang node test/oracle/verify-oracle.js
             node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
             mkdir -p "prebuilds/linux-${{ matrix.arch }}"
             cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
             strip "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
             ls -lh "prebuilds/linux-${{ matrix.arch }}/"
+
+            STATUS=0
+            echo "=== Upstream xxHash C oracle & xxhsum CLI ==="
+            ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+            echo "=== Unit test suite ==="
+            npm test || STATUS=1
+            exit $STATUS
           '
 
       - name: Upload prebuild
+        if: ${{ !cancelled() && hashFiles('prebuilds/**/*.node') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: prebuild-linux-${{ matrix.arch }}-glibc
@@ -91,23 +98,30 @@ jobs:
         with:
           name: ${{ inputs.metadata_artifact }}
 
-      - name: Build, test, oracle-verify, and audit in Alpine (Clang + LLD)
+      - name: Build, audit, oracle-verify, and test in Alpine (Clang + LLD)
+        id: build
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
             apk add --no-cache python3 make clang lld musl-dev gcc binutils
             clang --version
             npm ci --ignore-scripts
             CC=clang CXX=clang USE_LLD=1 npm run ci:build
-            npm test
-            ORACLE_CC=clang node test/oracle/verify-oracle.js
             node scripts/audit-binary.js build/Release/addon.node --musl
             mkdir -p prebuilds/linux-${{ matrix.arch }}
             cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
             strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
             ls -lh prebuilds/linux-${{ matrix.arch }}/
+
+            STATUS=0
+            echo '=== Upstream xxHash C oracle & xxhsum CLI ==='
+            ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+            echo '=== Unit test suite ==='
+            npm test || STATUS=1
+            exit \$STATUS
           "
 
       - name: Upload prebuild
+        if: ${{ !cancelled() && hashFiles('prebuilds/**/*.node') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: prebuild-linux-${{ matrix.arch }}-musl
@@ -176,6 +190,7 @@ jobs:
           }
 
       - name: Build addon
+        id: build
         run: npm ci --ignore-scripts && npm run ci:build
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
@@ -185,12 +200,6 @@ jobs:
         if: matrix.platform == 'win32'
         shell: bash
         run: grep -q '<PlatformToolset>ClangCL</PlatformToolset>' build/addon.vcxproj
-
-      - name: Run unit tests
-        run: npm test
-
-      - name: Verify against upstream xxHash C oracle & xxhsum CLI
-        run: node test/oracle/verify-oracle.js
 
       - name: Audit binary (macOS)
         if: matrix.platform == 'darwin'
@@ -219,9 +228,18 @@ jobs:
           path: prebuilds/
           retention-days: 7
 
+      - name: Verify against upstream xxHash C oracle & xxhsum CLI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node test/oracle/verify-oracle.js
+
+      - name: Run unit tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm test
+
   # ─── Assemble & audit release-identical, source-only, and corrupt tarballs ───
   pack-tarballs:
     needs: [prebuild-linux-glibc, prebuild-linux-musl, prebuild-darwin-win32]
+    if: ${{ !cancelled() && (inputs.fail_fast == false || (needs.prebuild-linux-glibc.result == 'success' && needs.prebuild-linux-musl.result == 'success' && needs.prebuild-darwin-win32.result == 'success')) }}
     runs-on: ubuntu-latest
     name: Assemble & audit tarballs
     steps:
