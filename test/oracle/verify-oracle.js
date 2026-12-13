@@ -65,7 +65,21 @@ function isMsvcCompiler(cc) {
   return /(?:^|[\\/])(cl|clang-cl)(?:\.exe)?$/i.test(cc);
 }
 
+/**
+ * Removes sanitizer preload/options env vars when spawning the C compiler or
+ * uninstrumented upstream oracle binaries, so ASan/LSan only instrument the
+ * Node.js process loading xxhash-addon and never break clang/ld.
+ */
+function cleanToolEnv() {
+  const env = { ...process.env };
+  for (const k of ['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'ASAN_OPTIONS', 'LSAN_OPTIONS', 'UBSAN_OPTIONS', 'TSAN_OPTIONS']) {
+    delete env[k];
+  }
+  return env;
+}
+
 function findCompiler() {
+  const env = cleanToolEnv();
   const candidates = [];
   if (process.env.ORACLE_CC) candidates.push(process.env.ORACLE_CC);
   if (process.env.CC) candidates.push(process.env.CC);
@@ -78,7 +92,8 @@ function findCompiler() {
     const msvc = isMsvcCompiler(cc);
     const res = spawnSync(cc, msvc ? [] : ['--version'], {
       encoding: 'utf8',
-      stdio: 'pipe'
+      stdio: 'pipe',
+      env
     });
     if (!res.error && (res.status === 0 || msvc)) {
       return cc;
@@ -95,7 +110,8 @@ function compileC(cc, sources, outPath, extraFlags = []) {
 
   const res = spawnSync(cc, args, {
     encoding: 'utf8',
-    cwd: path.dirname(outPath)
+    cwd: path.dirname(outPath),
+    env: cleanToolEnv()
   });
   if (res.error || res.status !== 0) {
     throw new Error(
@@ -147,7 +163,8 @@ function queryOracleBatch(oracleBin, commands) {
   const res = spawnSync(oracleBin, [], {
     input,
     encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024
+    maxBuffer: 64 * 1024 * 1024,
+    env: cleanToolEnv()
   });
   if (res.error || res.status !== 0) {
     throw new Error(
@@ -177,8 +194,17 @@ function checkAllOutputs(label, width, expectedHex, actualBuf, actualInt, actual
   );
 }
 
+function parseXxhsumDigest(stdout, flag) {
+  // GNU coreutils / xxhsum prepends '\' when a filename contains backslashes (Windows)
+  const rawToken = stdout.trim().split(/\s+/)[0];
+  const unescaped = rawToken.replace(/^\\/, '');
+  const hex = (flag === '-H3' ? unescaped.replace(/^XXH3_/i, '') : unescaped).toLowerCase();
+  return { rawToken, hex };
+}
+
 async function runXxhsumCrossCheck(xxhsumBin, addon, tmpDir) {
   console.log('Upstream xxhsum CLI cross-check (files & stdin, unseeded & seeded)...');
+  const toolEnv = cleanToolEnv();
   const { XXHash32, XXHash64, XXHash3, XXHash128 } = addon;
   const algos = [
     { name: 'XXHash32', flag: '-H0', Cls: XXHash32, width: 4, seeds: [0n, 42n, PRIME32, 0xffffffffn] },
@@ -191,15 +217,15 @@ async function runXxhsumCrossCheck(xxhsumBin, addon, tmpDir) {
 
   for (const len of lengths) {
     const data = fillGenerated(len, PRIME32);
-    const filePath = path.join(tmpDir, `sample-${len}.bin`);
+    const fileName = `sample-${len}.bin`;
+    const filePath = path.join(tmpDir, fileName);
     fs.writeFileSync(filePath, data);
 
     for (const { name, flag, Cls, width, seeds } of algos) {
       // Unseeded via file
-      const fileRes = spawnSync(xxhsumBin, [flag, filePath], { encoding: 'utf8' });
+      const fileRes = spawnSync(xxhsumBin, [flag, fileName], { encoding: 'utf8', cwd: tmpDir, env: toolEnv });
       assert.equal(fileRes.status, 0, `xxhsum ${flag} failed: ${fileRes.stderr}`);
-      const rawToken = fileRes.stdout.trim().split(/\s+/)[0];
-      const expectedHex = (flag === '-H3' ? rawToken.replace(/^XXH3_/i, '') : rawToken).toLowerCase();
+      const { rawToken, hex: expectedHex } = parseXxhsumDigest(fileRes.stdout, flag);
       assert.equal(expectedHex.length, width * 2, `xxhsum ${flag} digest width (raw=${rawToken})`);
 
       checkAllOutputs(
@@ -217,10 +243,14 @@ async function runXxhsumCrossCheck(xxhsumBin, addon, tmpDir) {
       if (len === 0 || len === 1 || len === 240 || len === 241 || len === 2240 || len === 1048576) {
         for (const seed of seeds) {
           const args = seed === 0n ? [flag] : [flag, '--seed', seed.toString()];
-          const stdinRes = spawnSync(xxhsumBin, args, { input: data, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+          const stdinRes = spawnSync(xxhsumBin, args, {
+            input: data,
+            encoding: 'utf8',
+            maxBuffer: 4 * 1024 * 1024,
+            env: toolEnv
+          });
           assert.equal(stdinRes.status, 0, `xxhsum ${args.join(' ')} failed: ${stdinRes.stderr}`);
-          const rawSeedToken = stdinRes.stdout.trim().split(/\s+/)[0];
-          const seededHex = (flag === '-H3' ? rawSeedToken.replace(/^XXH3_/i, '') : rawSeedToken).toLowerCase();
+          const { hex: seededHex } = parseXxhsumDigest(stdinRes.stdout, flag);
           const bound = Cls.withSeed(width === 4 ? Number(seed) : seed);
           checkAllOutputs(
             `xxhsum ${name}[${len}] seed=${seed}`,

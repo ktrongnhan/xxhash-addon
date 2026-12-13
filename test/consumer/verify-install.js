@@ -2,10 +2,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const zlib = require('node:zlib');
+const { spawn } = require('node:child_process');
 
 const CONSUMER_DIR = __dirname;
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -50,26 +53,155 @@ function parseArgs(argv) {
 }
 
 function runCmd(cmd, args, options = {}) {
-  const isWin = process.platform === 'win32';
-  const useShell = isWin && (!path.isAbsolute(cmd) || /\.(cmd|bat)$/i.test(cmd));
-  console.log(`$ ${cmd} ${args.join(' ')} (cwd=${options.cwd || process.cwd()})`);
-  const res = spawnSync(cmd, args, {
-    stdio: 'pipe',
-    encoding: 'utf8',
-    shell: useShell,
-    ...options
+  return new Promise((resolve, reject) => {
+    const isWin = process.platform === 'win32';
+    const useShell = isWin && (!path.isAbsolute(cmd) || /\.(cmd|bat)$/i.test(cmd));
+    console.log(`$ ${cmd} ${args.join(' ')} (cwd=${options.cwd || process.cwd()})`);
+    const child = spawn(cmd, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: useShell,
+      ...options
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      const s = chunk.toString('utf8');
+      stdout += s;
+      process.stdout.write(s);
+    });
+    child.stderr.on('data', (chunk) => {
+      const s = chunk.toString('utf8');
+      stderr += s;
+      process.stderr.write(s);
+    });
+    child.on('error', (err) => {
+      reject(new Error(`Command failed to spawn (${cmd}): ${err.message}`));
+    });
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`Command failed with exit code ${code}: ${cmd} ${args.join(' ')}`));
+      } else {
+        resolve({ status: code, stdout, stderr });
+      }
+    });
   });
-  if (res.stdout) process.stdout.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
-  if (res.error) {
-    throw new Error(`Command failed to spawn (${cmd}): ${res.error.message}`);
+}
+
+/**
+ * Extracts package/package.json from a .tgz buffer using Node's built-in zlib
+ * and minimal USTAR tar header parsing (zero external deps, cross-platform).
+ */
+function readPackageJsonFromTarball(tgzBuf) {
+  const tar = zlib.gunzipSync(tgzBuf);
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((b) => b === 0)) break;
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const prefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const fullName = prefix ? `${prefix}/${rawName}` : rawName;
+    const sizeOctal = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+    const size = sizeOctal ? parseInt(sizeOctal, 8) : 0;
+    const dataStart = offset + 512;
+    if (fullName === 'package/package.json' || fullName === './package/package.json') {
+      return JSON.parse(tar.subarray(dataStart, dataStart + size).toString('utf8'));
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
   }
-  if (res.status !== 0) {
-    throw new Error(
-      `Command failed with exit code ${res.status}: ${cmd} ${args.join(' ')}`
-    );
-  }
-  return res;
+  throw new Error('Could not find package/package.json inside tarball');
+}
+
+/**
+ * Starts a local HTTP npm registry serving the exact tarball under test while
+ * proxying transitive dependencies (e.g. node-gyp-build) to registry.npmjs.org.
+ * Used for Deno, whose `deno install` does not support local `file:*.tgz` specs
+ * in package.json, so Deno exercises its real registry installer + lifecycle policy.
+ */
+async function startLocalRegistry(tarballPath) {
+  const tgzBuf = fs.readFileSync(tarballPath);
+  const pkgJson = readPackageJsonFromTarball(tgzBuf);
+  const pkgName = pkgJson.name;
+  const version = pkgJson.version;
+  const tgzFile = `${pkgName}-${version}.tgz`;
+  const shasum = crypto.createHash('sha1').update(tgzBuf).digest('hex');
+  const integrity = `sha512-${crypto.createHash('sha512').update(tgzBuf).digest('base64')}`;
+  const hasInstallScript = Boolean(
+    pkgJson.scripts && (pkgJson.scripts.preinstall || pkgJson.scripts.install || pkgJson.scripts.postinstall)
+  );
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqPath = new URL(req.url, 'http://127.0.0.1').pathname;
+      const { port } = server.address();
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      if (reqPath === `/${pkgName}` || reqPath === `/${encodeURIComponent(pkgName)}`) {
+        const versionDoc = {
+          ...pkgJson,
+          _id: `${pkgName}@${version}`,
+          hasInstallScript,
+          dist: {
+            tarball: `${baseUrl}/${pkgName}/-/${tgzFile}`,
+            shasum,
+            integrity
+          }
+        };
+        const packument = {
+          _id: pkgName,
+          name: pkgName,
+          'dist-tags': { latest: version },
+          versions: { [version]: versionDoc },
+          time: {
+            created: '2025-01-01T00:00:00.000Z',
+            modified: '2025-01-01T00:00:00.000Z',
+            [version]: '2025-01-01T00:00:00.000Z'
+          }
+        };
+        const body = JSON.stringify(packument);
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body)
+        });
+        res.end(body);
+        return;
+      }
+
+      if (reqPath === `/${pkgName}/-/${tgzFile}`) {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': tgzBuf.length
+        });
+        res.end(tgzBuf);
+        return;
+      }
+
+      const upstream = await fetch(`https://registry.npmjs.org${req.url}`, {
+        headers: { accept: req.headers.accept || '*/*' }
+      });
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      res.writeHead(upstream.status, {
+        'Content-Type': contentType,
+        'Content-Length': buf.length
+      });
+      res.end(buf);
+    } catch (err) {
+      res.writeHead(502, { 'Content-Type': 'text/plain' });
+      res.end(`Local registry proxy error: ${err.message}`);
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    version,
+    close: () => new Promise((resolve) => server.close(() => resolve()))
+  };
 }
 
 /**
@@ -107,14 +239,11 @@ function defaultPmBin(pm) {
   throw new Error(`Unexpected pm: ${pm}`);
 }
 
-function getInstallSpec(workDir, tarballPath, pm) {
+function getInstallSpec(workDir, tarballPath) {
   // Copy tarball inside workspace parent to avoid cross-drive / relative path quirks on Windows
-  // while keeping realistic file: tarball installation.
+  // while keeping realistic local tarball installation.
   const localTgz = path.join(workDir, path.basename(tarballPath));
   fs.copyFileSync(tarballPath, localTgz);
-  if (pm === 'deno') {
-    return `file:./${path.basename(localTgz)}`;
-  }
   return `./${path.basename(localTgz)}`;
 }
 
@@ -135,7 +264,7 @@ function setupYarnModern(workDir, pmBin, linker, ignoreScripts) {
   fs.writeFileSync(path.join(workDir, '.yarnrc.yml'), yamlLines.join('\n') + '\n');
 }
 
-function verifyBuildArtifactPresence(workDir, pm, pmBin, env, expectCompiled) {
+async function verifyBuildArtifactPresence(workDir, pm, pmBin, env, expectCompiled) {
   let res;
   if (pm === 'deno') {
     const denoCheck = [
@@ -148,7 +277,7 @@ function verifyBuildArtifactPresence(workDir, pm, pmBin, env, expectCompiled) {
       "console.log(JSON.stringify({ pkgDir, built }));"
     ].join('\n');
     fs.writeFileSync(path.join(workDir, '_check_artifact.mjs'), denoCheck);
-    res = runCmd(pmBin, ['run', '--allow-read', '--allow-env', '_check_artifact.mjs'], { cwd: workDir, env });
+    res = await runCmd(pmBin, ['run', '--allow-read', '--allow-env', '_check_artifact.mjs'], { cwd: workDir, env });
   } else {
     const cjsCheck = [
       "const fs = require('node:fs');",
@@ -159,11 +288,11 @@ function verifyBuildArtifactPresence(workDir, pm, pmBin, env, expectCompiled) {
     ].join('\n');
     fs.writeFileSync(path.join(workDir, '_check_artifact.cjs'), cjsCheck);
     if (pm === 'yarn-pnp') {
-      res = runCmd(pmBin, ['node', '_check_artifact.cjs'], { cwd: workDir, env });
+      res = await runCmd(pmBin, ['node', '_check_artifact.cjs'], { cwd: workDir, env });
     } else if (pm === 'bun') {
-      res = runCmd(pmBin, ['run', '_check_artifact.cjs'], { cwd: workDir, env });
+      res = await runCmd(pmBin, ['run', '_check_artifact.cjs'], { cwd: workDir, env });
     } else {
-      res = runCmd(process.execPath, ['_check_artifact.cjs'], { cwd: workDir, env });
+      res = await runCmd(process.execPath, ['_check_artifact.cjs'], { cwd: workDir, env });
     }
   }
 
@@ -185,7 +314,7 @@ function verifyBuildArtifactPresence(workDir, pm, pmBin, env, expectCompiled) {
   }
 }
 
-function runConsumerChecks(workDir, pm, pmBin, env, runFullSuite) {
+async function runConsumerChecks(workDir, pm, pmBin, env, runFullSuite) {
   fs.copyFileSync(path.join(CONSUMER_DIR, 'check-imports-cjs.cjs'), path.join(workDir, 'check-imports-cjs.cjs'));
   fs.copyFileSync(path.join(CONSUMER_DIR, 'check-imports-esm.mjs'), path.join(workDir, 'check-imports-esm.mjs'));
 
@@ -194,25 +323,25 @@ function runConsumerChecks(workDir, pm, pmBin, env, runFullSuite) {
   }
 
   if (pm === 'yarn-pnp') {
-    runCmd(pmBin, ['node', 'check-imports-cjs.cjs'], { cwd: workDir, env });
-    runCmd(pmBin, ['node', 'check-imports-esm.mjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['node', 'check-imports-cjs.cjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['node', 'check-imports-esm.mjs'], { cwd: workDir, env });
     if (runFullSuite) {
-      runCmd(pmBin, ['node', 'xxhash-addon.test.cjs'], {
+      await runCmd(pmBin, ['node', 'xxhash-addon.test.cjs'], {
         cwd: workDir,
         env: { ...env, XXHASH_ADDON_PATH: 'xxhash-addon' }
       });
     }
   } else if (pm === 'bun') {
-    runCmd(pmBin, ['run', 'check-imports-cjs.cjs'], { cwd: workDir, env });
-    runCmd(pmBin, ['run', 'check-imports-esm.mjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['run', 'check-imports-cjs.cjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['run', 'check-imports-esm.mjs'], { cwd: workDir, env });
   } else if (pm === 'deno') {
-    // Deno runs ESM natively against node_modules; also verifies CJS via createRequire inside check-imports-esm.mjs
-    runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', 'check-imports-esm.mjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', 'check-imports-cjs.cjs'], { cwd: workDir, env });
+    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', 'check-imports-esm.mjs'], { cwd: workDir, env });
   } else {
-    runCmd(process.execPath, ['check-imports-cjs.cjs'], { cwd: workDir, env });
-    runCmd(process.execPath, ['check-imports-esm.mjs'], { cwd: workDir, env });
+    await runCmd(process.execPath, ['check-imports-cjs.cjs'], { cwd: workDir, env });
+    await runCmd(process.execPath, ['check-imports-esm.mjs'], { cwd: workDir, env });
     if (runFullSuite) {
-      runCmd(process.execPath, ['xxhash-addon.test.cjs'], {
+      await runCmd(process.execPath, ['xxhash-addon.test.cjs'], {
         cwd: workDir,
         env: { ...env, XXHASH_ADDON_PATH: 'xxhash-addon' }
       });
@@ -220,7 +349,7 @@ function runConsumerChecks(workDir, pm, pmBin, env, runFullSuite) {
   }
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pmBin = opts.pmBin || defaultPmBin(opts.pm);
 
@@ -251,25 +380,30 @@ function main() {
     env.PATH = blockerDir + path.delimiter + (env.PATH || '');
   }
 
+  let localRegistry = null;
   try {
     console.log(`\n=== PM=${opts.pm} (${pmBin}) | SCENARIO=${opts.scenario} | DIR=${workDir} ===`);
-    const spec = getInstallSpec(workDir, opts.tarball, opts.pm);
 
     if (opts.pm === 'deno') {
+      localRegistry = await startLocalRegistry(opts.tarball);
+      env.DENO_DIR = path.join(baseTmp, 'deno-cache');
+      env.NPM_CONFIG_REGISTRY = localRegistry.url;
+      fs.writeFileSync(path.join(workDir, '.npmrc'), `registry=${localRegistry.url}\n`);
       fs.writeFileSync(
         path.join(workDir, 'package.json'),
         JSON.stringify({
           name: 'consumer-deno',
           private: true,
-          dependencies: { 'xxhash-addon': spec }
+          dependencies: { 'xxhash-addon': localRegistry.version }
         }, null, 2) + '\n'
       );
       fs.writeFileSync(
         path.join(workDir, 'deno.json'),
         JSON.stringify({ nodeModulesDir: 'auto' }, null, 2) + '\n'
       );
-      runCmd(pmBin, ['install'], { cwd: workDir, env });
+      await runCmd(pmBin, ['install'], { cwd: workDir, env });
     } else {
+      const spec = getInstallSpec(workDir, opts.tarball);
       fs.writeFileSync(
         path.join(workDir, 'package.json'),
         JSON.stringify({ name: `consumer-${opts.pm}`, private: true }, null, 2) + '\n'
@@ -278,35 +412,39 @@ function main() {
       if (opts.pm === 'npm') {
         const args = ['install', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        runCmd(pmBin, args, { cwd: workDir, env });
+        await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'pnpm') {
         const args = ['add', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        runCmd(pmBin, args, { cwd: workDir, env });
+        await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'yarn-classic') {
         const args = ['add', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        runCmd(pmBin, args, { cwd: workDir, env });
+        await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'yarn-pnp' || opts.pm === 'yarn-nm') {
         setupYarnModern(workDir, pmBin, opts.pm === 'yarn-pnp' ? 'pnp' : 'node-modules', ignoreScripts);
-        runCmd(pmBin, ['add', spec], { cwd: workDir, env });
+        await runCmd(pmBin, ['add', spec], { cwd: workDir, env });
       } else if (opts.pm === 'bun') {
         const args = ['add', spec];
         if (ignoreScripts) args.push('--ignore-scripts');
-        runCmd(pmBin, args, { cwd: workDir, env });
+        await runCmd(pmBin, args, { cwd: workDir, env });
       }
     }
 
     // Verify whether source compilation happened or prebuild was used directly
-    verifyBuildArtifactPresence(workDir, opts.pm, pmBin, env, !isPrebuiltScenario);
+    await verifyBuildArtifactPresence(workDir, opts.pm, pmBin, env, !isPrebuiltScenario);
 
     // Run consumer CJS + ESM import & API tests
-    runConsumerChecks(workDir, opts.pm, pmBin, env, opts.runFullSuite);
+    await runConsumerChecks(workDir, opts.pm, pmBin, env, opts.runFullSuite);
 
     console.log(`PASS: PM=${opts.pm} | SCENARIO=${opts.scenario}`);
   } finally {
+    if (localRegistry) await localRegistry.close();
     fs.rmSync(baseTmp, { recursive: true, force: true });
   }
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

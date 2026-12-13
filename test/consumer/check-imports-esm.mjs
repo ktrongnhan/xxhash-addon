@@ -69,4 +69,12 @@ const sab = new SharedArrayBuffer(16);
 new Uint8Array(sab).set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
 assert.equal(XXHash3.hashHex(sab), XXHash3.hashHex(new Uint8Array(sab)));
 
+if (typeof Float16Array === 'function') {
+  const f16 = new Float16Array([1.5, -2.25, 3.5, 4.0]);
+  const f16Bytes = new Uint8Array(f16.buffer, f16.byteOffset, f16.byteLength);
+  for (const Cls of [XXHash32, XXHash64, XXHash3, XXHash128]) {
+    assert.equal(Cls.hashHex(f16), Cls.hashHex(f16Bytes), `${Cls.name} Float16Array mismatch`);
+  }
+}
+
 console.log('ESM consumer import & API checks passed.');

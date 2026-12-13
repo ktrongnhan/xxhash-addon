@@ -137,6 +137,7 @@ jobs:
           path: tarballs
 
       - name: Verify prebuilt tarball with compilers blocked
+        shell: bash
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-prebuilt.tgz \
@@ -205,59 +206,77 @@ jobs:
 
       - name: Scenario 1 — Prebuilt default install (compilers blocked)
         if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        shell: bash
+        env:
+          PM_BIN: ${{ steps.setup-pm.outputs.pm_bin }}
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-prebuilt.tgz \
             --pm "${{ matrix.pm_case.pm }}" \
-            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --pm-bin "$PM_BIN" \
             --scenario prebuilt-default \
             --block-compilers
 
       - name: Scenario 2 — Prebuilt install with --ignore-scripts (compilers blocked)
         if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        shell: bash
+        env:
+          PM_BIN: ${{ steps.setup-pm.outputs.pm_bin }}
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-prebuilt.tgz \
             --pm "${{ matrix.pm_case.pm }}" \
-            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --pm-bin "$PM_BIN" \
             --scenario prebuilt-ignore-scripts \
             --block-compilers
 
       - name: Scenario 3 — Source-compile fallback (no prebuilds)
         if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        shell: bash
+        env:
+          PM_BIN: ${{ steps.setup-pm.outputs.pm_bin }}
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-source.tgz \
             --pm "${{ matrix.pm_case.pm }}" \
-            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --pm-bin "$PM_BIN" \
             --scenario source-fallback
 
       - name: Scenario 4 — Corrupted prebuild recovery fallback
         if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        shell: bash
+        env:
+          PM_BIN: ${{ steps.setup-pm.outputs.pm_bin }}
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-corrupt-prebuild.tgz \
             --pm "${{ matrix.pm_case.pm }}" \
-            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --pm-bin "$PM_BIN" \
             --scenario corrupt-prebuild-fallback
 
       - name: Scenario 5 — Spaces & Unicode path (prebuilt, compilers blocked)
         if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        shell: bash
+        env:
+          PM_BIN: ${{ steps.setup-pm.outputs.pm_bin }}
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-prebuilt.tgz \
             --pm "${{ matrix.pm_case.pm }}" \
-            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --pm-bin "$PM_BIN" \
             --scenario spaces-unicode-prebuilt \
             --block-compilers
 
       - name: Scenario 6 — Spaces & Unicode path (source fallback)
         if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' }}
+        shell: bash
+        env:
+          PM_BIN: ${{ steps.setup-pm.outputs.pm_bin }}
         run: |
           node test/consumer/verify-install.js \
             --tarball tarballs/xxhash-addon-source.tgz \
             --pm "${{ matrix.pm_case.pm }}" \
-            --pm-bin "${{ steps.setup-pm.outputs.pm_bin }}" \
+            --pm-bin "$PM_BIN" \
             --scenario spaces-unicode-source
 
   # ─── 5. Package manager & install scenario matrix on Alpine musl ───
@@ -363,6 +382,7 @@ jobs:
           path: tarballs
 
       - name: Run TypeScript consumer matrix & package linters
+        shell: bash
         run: |
           node test/consumer/verify-typescript.js \
             --tarball tarballs/xxhash-addon-prebuilt.tgz \
@@ -390,6 +410,7 @@ jobs:
           path: tarballs
 
       - name: Run real-world consumer toolchain matrix
+        shell: bash
         run: |
           node test/consumer/verify-toolchains.js \
             --tarball tarballs/xxhash-addon-prebuilt.tgz

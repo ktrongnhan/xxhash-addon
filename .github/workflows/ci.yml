@@ -84,7 +84,19 @@ jobs:
 
       - name: Build native addon from source
         id: build
-        run: npm ci --ignore-scripts && npm run ci:build
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          if [ "${{ matrix.os }}" = "windows-11-arm" ] && [ "${{ matrix.node_version }}" -lt 24 ]; then
+            # windows-11-arm ships Visual Studio 2026 (v18), which requires node-gyp >= 12
+            # (Node 20/22 bundle node-gyp 10/11). Install node-gyp@12 outside the repo tree.
+            NG_DIR="$RUNNER_TEMP/node-gyp-12"
+            mkdir -p "$NG_DIR"
+            npm install --prefix "$NG_DIR" --no-audit --no-fund node-gyp@12
+            node "$NG_DIR/node_modules/node-gyp/bin/node-gyp.js" rebuild --verbose --ensure --jobs max
+          else
+            npm run ci:build
+          fi
 
       - name: Audit compiled binary
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -151,14 +163,14 @@ jobs:
         if: ${{ !cancelled() && matrix.kind == 'linux-asan' && steps.build-posix.outcome == 'success' }}
         run: |
           ASAN_LIB=$(clang -print-file-name=libasan.so)
-          LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan \
+          LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS="suppressions=$PWD/suppr.lsan" \
             ORACLE_CC=clang node --expose-gc test/oracle/verify-oracle.js --skip-xxhsum
 
       - name: Run unit test suite under sanitizers (Linux)
         if: ${{ !cancelled() && matrix.kind == 'linux-asan' && steps.build-posix.outcome == 'success' }}
         run: |
           ASAN_LIB=$(clang -print-file-name=libasan.so)
-          LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=suppr.lsan \
+          LD_PRELOAD="$ASAN_LIB" ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS="suppressions=$PWD/suppr.lsan" \
             node --expose-gc xxhash-addon.test.js
 
       - name: Run upstream oracle differential suite under sanitizers (macOS)
