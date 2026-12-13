@@ -87,7 +87,32 @@ hasher.update('hello ').update('world');
 if (hasher.digestHex() !== b3Hex) throw new Error('Streaming mismatch');
 if (hasher.clone().digestHex() !== b3Hex) throw new Error('Clone mismatch');
 
-void [i32, h32, i64, i3, i128, b32, bSec, bSecSeed, streamIn];
+function _checkStreamInputs(
+  nodeStream: NodeJS.ReadableStream,
+  webStream: ReadableStream<Uint8Array>,
+  binIter: Iterable<Uint8Array>,
+  strIter: Iterable<string>,
+  asyncIter: AsyncIterable<HashInput>
+): void {
+  function* genStrings(): Generator<string> { yield 'a'; }
+  const validStreams: StreamInput[] = [
+    ['hello ', 'world'],
+    new Set(['a', 'b']),
+    genStrings(),
+    binIter,
+    strIter,
+    asyncIter,
+    nodeStream,
+    webStream
+  ];
+  for (const s of validStreams) {
+    void XXHash3.hashStream(s);
+    void XXHash3.hashStreamInt(s);
+    void XXHash3.hashStreamHex(s);
+  }
+}
+
+void [i32, h32, i64, i3, i128, b32, bSec, bSecSeed, streamIn, _checkStreamInputs];
 `;
 
 // Default + combined + namespace + dynamic imports in TypeScript
@@ -147,8 +172,14 @@ const bad32: string = XXHash32.hashInt('x');
 const bad3: number = XXHash3.hashInt('x');
 // @ts-expect-error XXHash128.byteLength is literal 16, not 8
 const badLen: 8 = XXHash128.byteLength;
-// @ts-expect-error hashStream rejects plain string
+// @ts-expect-error hashStream rejects string literal
 XXHash3.hashStream('not-a-stream');
+declare const plainStr: string;
+// @ts-expect-error hashStream rejects string variable
+XXHash3.hashStream(plainStr);
+declare const strOrArray: string | string[];
+// @ts-expect-error hashStream rejects union containing string
+XXHash3.hashStream(strOrArray);
 // @ts-expect-error hashStream rejects Buffer
 XXHash3.hashStream(Buffer.from('not-a-stream'));
 void [bad32, bad3, badLen];

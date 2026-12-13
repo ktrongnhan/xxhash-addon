@@ -14,7 +14,7 @@ export type StreamInput =
   | NodeJS.ReadableStream
   | ReadableStream<HashInput>
   | AsyncIterable<HashInput>
-  | Iterable<HashInput>;
+  | (Iterable<HashInput> & object);
 
 /** Seed accepted by `XXHash32`: unsigned 32-bit integer, 32-bit BigInt, or 4-byte canonical big-endian binary buffer. */
 export type Seed32 = number | bigint | BinaryInput;
