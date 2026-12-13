@@ -259,8 +259,28 @@ function main() {
       record(name, true);
     }
 
-    // Case 1: nodenext ESM named imports + strict + verbatimModuleSyntax + exactOptionalPropertyTypes + types: []
+    // Case 1a: nodenext ESM named imports + strict + verbatimModuleSyntax + exactOptionalPropertyTypes + types: ['node']
     runCase('nodenext-esm-named-strict', {
+      pkgJson: { type: 'module' },
+      tsconfig: {
+        compilerOptions: {
+          target: 'es2022',
+          module: 'nodenext',
+          moduleResolution: 'nodenext',
+          strict: true,
+          verbatimModuleSyntax: true,
+          exactOptionalPropertyTypes: true,
+          types: ['node'],
+          skipLibCheck: false
+        },
+        files: ['named.ts']
+      },
+      files: { 'named.ts': TS_NAMED_BODY },
+      runCompiled: ['named.js']
+    });
+
+    // Case 1b: types: [] with consumer-side /// <reference types="node" /> resolves DigestBuffer to Buffer
+    runCase('nodenext-esm-types-empty-with-node-ref', {
       pkgJson: { type: 'module' },
       tsconfig: {
         compilerOptions: {
@@ -273,10 +293,48 @@ function main() {
           types: [],
           skipLibCheck: false
         },
-        files: ['named.ts']
+        files: ['with-buffer.ts']
       },
-      files: { 'named.ts': TS_NAMED_BODY },
-      runCompiled: ['named.js']
+      files: {
+        'with-buffer.ts': [
+          '/// <reference types="node" />',
+          "import { Buffer } from 'node:buffer';",
+          "import { XXHash3, type DigestBuffer } from 'xxhash-addon';",
+          'const d: Buffer = XXHash3.hash(Buffer.alloc(0));',
+          'const d2: DigestBuffer = d;',
+          "if (d2.toString('hex') !== '2d06800538d394c2') throw new Error('Digest mismatch');"
+        ].join('\n')
+      },
+      runCompiled: ['with-buffer.js']
+    });
+
+    // Case 1c: types: [] without importing node:buffer falls back cleanly to Uint8Array without leaking Node globals
+    runCase('nodenext-esm-types-empty-no-node-globals', {
+      pkgJson: { type: 'module' },
+      tsconfig: {
+        compilerOptions: {
+          target: 'es2022',
+          lib: ['ES2022'],
+          module: 'nodenext',
+          moduleResolution: 'nodenext',
+          strict: true,
+          verbatimModuleSyntax: true,
+          exactOptionalPropertyTypes: true,
+          types: [],
+          skipLibCheck: false
+        },
+        files: ['no-globals.ts']
+      },
+      files: {
+        'no-globals.ts': [
+          "import { XXHash3, type DigestBuffer } from 'xxhash-addon';",
+          'const d: Uint8Array = XXHash3.hash(new Uint8Array(0));',
+          'const d2: DigestBuffer = d;',
+          'if (d2.byteLength !== 8) throw new Error("Digest length mismatch");',
+          "if (XXHash3.hashHex('') !== '2d06800538d394c2') throw new Error('Hex mismatch');"
+        ].join('\n')
+      },
+      runCompiled: ['no-globals.js']
     });
 
     // Case 2: nodenext ESM all import styles (default + combined + named + namespace + dynamic)
@@ -287,6 +345,7 @@ function main() {
           target: 'es2022',
           module: 'nodenext',
           moduleResolution: 'nodenext',
+          types: ['node'],
           strict: true,
           skipLibCheck: false
         },
@@ -304,6 +363,7 @@ function main() {
           target: 'es2022',
           module: 'nodenext',
           moduleResolution: 'nodenext',
+          types: ['node'],
           esModuleInterop: true,
           strict: true,
           skipLibCheck: false
@@ -327,6 +387,7 @@ function main() {
             target: 'es2022',
             module: 'nodenext',
             moduleResolution: 'nodenext',
+            types: ['node'],
             esModuleInterop: false,
             strict: true,
             skipLibCheck: false
@@ -348,6 +409,7 @@ function main() {
           target: 'es2022',
           module: 'node16',
           moduleResolution: 'node16',
+          types: ['node'],
           strict: true,
           skipLibCheck: false
         },
@@ -369,6 +431,7 @@ function main() {
           target: 'es2022',
           module: 'esnext',
           moduleResolution: 'bundler',
+          types: ['node'],
           esModuleInterop: true,
           verbatimModuleSyntax: true,
           strict: true,
@@ -392,6 +455,7 @@ function main() {
             target: 'es2022',
             module: 'esnext',
             moduleResolution: 'bundler',
+            types: ['node'],
             esModuleInterop: false,
             strict: true,
             noEmit: true,
@@ -415,6 +479,7 @@ function main() {
             target: 'es2022',
             module: 'commonjs',
             moduleResolution: 'node',
+            types: ['node'],
             esModuleInterop: true,
             strict: true,
             skipLibCheck: false
@@ -436,6 +501,7 @@ function main() {
             target: 'es2022',
             module: 'commonjs',
             moduleResolution: 'node',
+            types: ['node'],
             esModuleInterop: false,
             strict: true,
             skipLibCheck: false
@@ -458,6 +524,7 @@ function main() {
           target: 'es2022',
           module: 'nodenext',
           moduleResolution: 'nodenext',
+          types: ['node'],
           strict: true,
           noEmit: true,
           skipLibCheck: false
@@ -467,7 +534,7 @@ function main() {
       files: { 'negative.ts': TS_NEGATIVE }
     });
 
-    // Case 11: Consumer WITHOUT @types/node installed (since @types/node is an optional peerDep)
+    // Case 11: Consumer WITHOUT @types/node and WITHOUT DOM libs (since @types/node is an optional peerDep)
     {
       const noNodeTypesDir = path.join(baseDir, 'no-types-node');
       fs.mkdirSync(noNodeTypesDir, { recursive: true });
@@ -480,12 +547,38 @@ function main() {
       } else {
         fs.writeFileSync(
           path.join(noNodeTypesDir, 'use.ts'),
-          "import { XXHash3 } from 'xxhash-addon';\nconst hex: string = XXHash3.hashHex(new Uint8Array([1, 2, 3]));\nvoid hex;\n"
+          [
+            "import { XXHash32, XXHash64, XXHash3, XXHash128, type DigestBuffer, type NodeReadableLike, type WebReadableStreamLike, type StreamInput } from 'xxhash-addon';",
+            'const bytes = new Uint8Array([1, 2, 3]);',
+            'const d: Uint8Array = XXHash3.hash(bytes);',
+            'const d2: DigestBuffer = XXHash128.withSeed(7n).hash(bytes);',
+            'const i32: number = XXHash32.hashInt(bytes);',
+            'const i64: bigint = XXHash64.hashInt(bytes);',
+            'const hex: string = XXHash3.hashHex(bytes);',
+            'const h = XXHash3.createHasher(42n).update(bytes);',
+            'const dh: Uint8Array = h.digest();',
+            'const p1: Promise<Uint8Array> = XXHash3.hashStream([bytes, "abc"]);',
+            'const p2: Promise<string> = XXHash3.hashStreamHex(new Set(["a", "b"]));',
+            'function checkStreams(nr: NodeReadableLike, wr: WebReadableStreamLike<Uint8Array>, ai: AsyncIterable<Uint8Array>): void {',
+            '  const xs: StreamInput[] = [nr, wr, ai];',
+            '  void xs;',
+            '}',
+            'void [d, d2, i32, i64, hex, dh, p1, p2, checkStreams];'
+          ].join('\n') + '\n'
         );
         fs.writeFileSync(
           path.join(noNodeTypesDir, 'tsconfig.json'),
           JSON.stringify({
-            compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext', strict: true, noEmit: true, skipLibCheck: false },
+            compilerOptions: {
+              target: 'es2022',
+              lib: ['ES2022'],
+              module: 'nodenext',
+              moduleResolution: 'nodenext',
+              strict: true,
+              exactOptionalPropertyTypes: true,
+              noEmit: true,
+              skipLibCheck: false
+            },
             files: ['use.ts']
           }, null, 2)
         );
