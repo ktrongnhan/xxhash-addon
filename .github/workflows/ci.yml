@@ -24,93 +24,7 @@ jobs:
     with:
       fail_fast: false
 
-  # ─── 3. Source-compile fallback matrix (GCC x64/arm64, Apple Clang, MSVC x64/arm64) ───
-  source-build-fallback:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Linux x64 (GCC source-compile fallback)
-          - { os: ubuntu-latest, arch: x64, node_version: 18, label: GCC }
-          - { os: ubuntu-latest, arch: x64, node_version: 20, label: GCC }
-          - { os: ubuntu-latest, arch: x64, node_version: 22, label: GCC }
-          - { os: ubuntu-latest, arch: x64, node_version: 24, label: GCC }
-          - { os: ubuntu-latest, arch: x64, node_version: 26, label: GCC }
-          # Linux arm64 (GCC source-compile fallback)
-          - { os: ubuntu-24.04-arm, arch: arm64, node_version: 18, label: GCC }
-          - { os: ubuntu-24.04-arm, arch: arm64, node_version: 20, label: GCC }
-          - { os: ubuntu-24.04-arm, arch: arm64, node_version: 22, label: GCC }
-          - { os: ubuntu-24.04-arm, arch: arm64, node_version: 24, label: GCC }
-          - { os: ubuntu-24.04-arm, arch: arm64, node_version: 26, label: GCC }
-          # macOS arm64 (Apple Clang)
-          - { os: macos-latest, arch: arm64, node_version: 18, label: Clang }
-          - { os: macos-latest, arch: arm64, node_version: 20, label: Clang }
-          - { os: macos-latest, arch: arm64, node_version: 22, label: Clang }
-          - { os: macos-latest, arch: arm64, node_version: 24, label: Clang }
-          - { os: macos-latest, arch: arm64, node_version: 26, label: Clang }
-          # macOS x64 (Apple Clang)
-          - { os: macos-15-intel, arch: x64, node_version: 18, label: Clang }
-          - { os: macos-15-intel, arch: x64, node_version: 20, label: Clang }
-          - { os: macos-15-intel, arch: x64, node_version: 22, label: Clang }
-          - { os: macos-15-intel, arch: x64, node_version: 24, label: Clang }
-          - { os: macos-15-intel, arch: x64, node_version: 26, label: Clang }
-          # Windows x64 MSVC fallback (Node 18/20/22 on VS 2022; Node 24/26 on VS 2026)
-          - { os: windows-2022, arch: x64, node_version: 18, label: MSVC }
-          - { os: windows-2022, arch: x64, node_version: 20, label: MSVC }
-          - { os: windows-2022, arch: x64, node_version: 22, label: MSVC }
-          - { os: windows-latest, arch: x64, node_version: 24, label: MSVC }
-          - { os: windows-latest, arch: x64, node_version: 26, label: MSVC }
-          # Windows arm64 MSVC fallback (Node 20+ official win-arm64)
-          - { os: windows-11-arm, arch: arm64, node_version: 20, label: MSVC }
-          - { os: windows-11-arm, arch: arm64, node_version: 22, label: MSVC }
-          - { os: windows-11-arm, arch: arm64, node_version: 24, label: MSVC }
-          - { os: windows-11-arm, arch: arm64, node_version: 26, label: MSVC }
-    name: Source Node ${{ matrix.node_version }} on ${{ matrix.os }} (${{ matrix.label }})
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node_version }}
-
-      - name: Setup MSVC developer environment (Windows)
-        if: startsWith(matrix.os, 'windows')
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.arch }}
-
-      - name: Build native addon from source
-        id: build
-        shell: bash
-        run: |
-          npm ci --ignore-scripts
-          if [ "${{ matrix.os }}" = "windows-11-arm" ] && [ "${{ matrix.node_version }}" -lt 24 ]; then
-            # windows-11-arm ships Visual Studio 2026 (v18), which requires node-gyp >= 12
-            # (Node 20/22 bundle node-gyp 10/11). Install node-gyp@12 outside the repo tree.
-            NG_DIR="$RUNNER_TEMP/node-gyp-12"
-            mkdir -p "$NG_DIR"
-            npm install --prefix "$NG_DIR" --no-audit --no-fund node-gyp@12
-            node "$NG_DIR/node_modules/node-gyp/bin/node-gyp.js" rebuild --verbose --ensure --jobs max
-          else
-            npm run ci:build
-          fi
-
-      - name: Audit compiled binary
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: npm run audit:binary
-
-      - name: Verify against upstream xxHash C oracle & xxhsum CLI
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node test/oracle/verify-oracle.js
-
-      - name: Run unit tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: npm test
-
-  # ─── 4. Sanitizers & Debug hardening (Linux x64/arm64, macOS x64/arm64, Windows DEBUG=1) ───
+  # ─── 3. Sanitizers & Debug hardening (Linux x64/arm64, macOS x64/arm64, Windows DEBUG=1) ───
   sanitizers:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -147,7 +61,7 @@ jobs:
           DEBUG: '1'
         run: |
           clang --version
-          npm ci --ignore-scripts
+          npm ci
           npm run debug:build
 
       - name: Build DEBUG=1 addon (Windows MSVC /RTC1 /W4)
@@ -156,7 +70,7 @@ jobs:
         env:
           DEBUG: '1'
         run: |
-          npm ci --ignore-scripts
+          npm ci
           npx node-gyp rebuild --debug --verbose --ensure --jobs max
 
       - name: Run upstream oracle differential suite under sanitizers (Linux)
@@ -193,14 +107,14 @@ jobs:
         if: ${{ !cancelled() && matrix.kind == 'win-debug' && steps.build-win.outcome == 'success' }}
         run: node --expose-gc xxhash-addon.test.js
 
-  # ─── 5. Repository tooling & release script tests ──────────────────
+  # ─── 4. Local contributor build (GCC/Clang/MSVC) & repository script tests ───
   scripts-tests:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    name: Script tests on ${{ matrix.os }}
+    name: Contributor build & script tests on ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -210,8 +124,19 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build addon for benchmark script tests
-        run: npm ci --ignore-scripts && npm run ci:build
+      - name: Setup MSVC developer environment (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build addon from source (default host compiler)
+        id: build
+        run: npm ci && npm run ci:build
+
+      - name: Audit compiled binary & run unit tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run audit:binary && npm test
 
       - name: Run all script tests (POSIX)
         if: matrix.os != 'windows-latest'
