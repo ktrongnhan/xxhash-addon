@@ -362,7 +362,8 @@ async function main() {
     opts.scenario === 'spaces-unicode-prebuilt' ||
     opts.scenario === 'spaces-unicode-source';
 
-  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), `xxhash-pm-${opts.pm}-`));
+  const tmpRoot = fs.realpathSync.native(os.tmpdir());
+  const baseTmp = fs.mkdtempSync(path.join(tmpRoot, `xxhash-pm-${opts.pm}-`));
   const workDir = useSpacesUnicode
     ? path.join(baseTmp, 'my app café 日本語', 'consumer pkg')
     : path.join(baseTmp, 'consumer');
