@@ -22,11 +22,22 @@ const VALID_SCENARIOS = new Set([
   'corrupt-prebuild'
 ]);
 
+const ALL_SCENARIOS = [
+  ['prebuilt-default', 'xxhash-addon-prebuilt.tgz'],
+  ['prebuilt-ignore-scripts', 'xxhash-addon-prebuilt.tgz'],
+  ['spaces-unicode-prebuilt', 'xxhash-addon-prebuilt.tgz'],
+  ['unsupported-platform', 'xxhash-addon-unsupported-platform.tgz'],
+  ['corrupt-prebuild', 'xxhash-addon-corrupt-prebuild.tgz']
+];
+
 function parseArgs(argv) {
   const opts = {
     tarball: null,
+    tarballDir: null,
     pm: null,
     scenario: null,
+    allScenarios: false,
+    failFast: false,
     pmBin: null,
     blockCompilers: false,
     runFullSuite: false
@@ -34,18 +45,23 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--tarball') opts.tarball = path.resolve(argv[++i]);
+    else if (a === '--tarball-dir') opts.tarballDir = path.resolve(argv[++i]);
     else if (a === '--pm') opts.pm = argv[++i];
     else if (a === '--scenario') opts.scenario = argv[++i];
+    else if (a === '--all-scenarios') opts.allScenarios = true;
+    else if (a === '--fail-fast') opts.failFast = true;
     else if (a === '--pm-bin') opts.pmBin = argv[++i];
     else if (a === '--block-compilers') opts.blockCompilers = true;
     else if (a === '--run-full-suite') opts.runFullSuite = true;
     else throw new Error(`Unknown option: ${a}`);
   }
-  if (!opts.tarball || !VALID_PMS.has(opts.pm) || !VALID_SCENARIOS.has(opts.scenario)) {
+  const singleValid = !opts.allScenarios && opts.tarball && VALID_SCENARIOS.has(opts.scenario);
+  const allValid = opts.allScenarios && opts.tarballDir && !opts.scenario;
+  if (!VALID_PMS.has(opts.pm) || (!singleValid && !allValid)) {
     throw new Error(
-      `Usage: node test/consumer/verify-install.js --tarball <tgz> ` +
-      `--pm <${[...VALID_PMS].join('|')}> --scenario <${[...VALID_SCENARIOS].join('|')}> ` +
-      `[--pm-bin <cmd>] [--block-compilers] [--run-full-suite]`
+      `Usage:\n` +
+      `  node test/consumer/verify-install.js --tarball <tgz> --pm <${[...VALID_PMS].join('|')}> --scenario <${[...VALID_SCENARIOS].join('|')}> [--pm-bin <cmd>] [--block-compilers] [--run-full-suite]\n` +
+      `  node test/consumer/verify-install.js --tarball-dir <dir> --pm <${[...VALID_PMS].join('|')}> --all-scenarios [--pm-bin <cmd>] [--block-compilers] [--fail-fast]`
     );
   }
   return opts;
@@ -410,8 +426,7 @@ async function verifyLoadFailure(workDir, pm, pmBin, env, scenario) {
   }
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+async function runScenario(opts) {
   const pmBin = opts.pmBin || defaultPmBin(opts.pm);
 
   const expectLoadFailure =
@@ -508,6 +523,33 @@ async function main() {
   } finally {
     if (localRegistry) await localRegistry.close();
     fs.rmSync(baseTmp, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (!opts.allScenarios) {
+    await runScenario(opts);
+    return;
+  }
+
+  const failed = [];
+  for (const [scenario, tarballFile] of ALL_SCENARIOS) {
+    try {
+      await runScenario({
+        ...opts,
+        scenario,
+        tarball: path.join(opts.tarballDir, tarballFile)
+      });
+    } catch (err) {
+      console.error(`FAIL: PM=${opts.pm} | SCENARIO=${scenario}\n${err && err.stack ? err.stack : err}`);
+      failed.push(scenario);
+      if (opts.failFast) break;
+    }
+  }
+  console.log(`\nSummary for PM=${opts.pm}: ${ALL_SCENARIOS.length - failed.length}/${ALL_SCENARIOS.length} scenarios passed.`);
+  if (failed.length > 0) {
+    throw new Error(`Failed scenarios for PM=${opts.pm}: ${failed.join(', ')}`);
   }
 }
 
