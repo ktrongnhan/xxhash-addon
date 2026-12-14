@@ -4,8 +4,8 @@
   "description": "Fast, audited native xxHash (XXH32, XXH64, XXH3, XXH128) for Node.js, Bun, and Deno.",
   "main": "xxhash-addon.js",
   "typings": "index.d.ts",
+  "preferUnplugged": true,
   "scripts": {
-    "install": "node install.js",
     "test": "node xxhash-addon.test.js",
     "test:scripts": "node --test scripts/audit-binary.test.js scripts/benchmark.test.js",
     "audit:binary": "node scripts/audit-binary.js build/Release/addon.node",
@@ -18,15 +18,8 @@
   },
   "files": [
     "/xxHash/LICENSE",
-    "/xxHash/xxhash.h",
-    "/xxHash/xxhash.c",
-    "/xxHash/xxh_x86dispatch.c",
-    "/xxHash/xxh_x86dispatch.h",
-    "/src",
     "/prebuilds",
-    "binding.gyp",
     "index.d.ts",
-    "install.js",
     "xxhash-addon.js"
   ],
   "repository": {

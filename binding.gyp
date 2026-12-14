@@ -206,7 +206,7 @@
                   "msvs_settings": {
                     "VCCLCompilerTool": {
                       "Optimization": 2,
-                      "IntrinsicFunctions": "true",
+                      "EnableIntrinsicFunctions": "true",
                       "FavorSizeOrSpeed": 1,
                       "InlineFunctionExpansion": 2,
                       "RuntimeLibrary": 0,
@@ -214,6 +214,9 @@
                       "AdditionalOptions": [
                         "/Ob3",
                         "/Brepro"
+                      ],
+                      "AdditionalOptions!": [
+                        "-fprofile-use=$(SolutionDir)node.profdata"
                       ]
                     },
                     "VCLinkerTool": {
@@ -221,6 +224,9 @@
                       "GenerateDebugInformation": "false",
                       "AdditionalOptions": [
                         "/Brepro"
+                      ],
+                      "AdditionalOptions!": [
+                        "-fprofile-use=$(SolutionDir)node.profdata"
                       ]
                     }
                   }

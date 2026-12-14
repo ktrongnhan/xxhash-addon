@@ -18,6 +18,9 @@
 - Encapsulate internal hasher state in ES2022 `#private` fields and make secret buffers immutable private copies.
 - Thread-safe eager x86 SIMD dispatch initialization on Windows (`InitOnceExecuteOnce`) and POSIX.
 - Upgrade Linux glibc prebuilds to `manylinux_2_28` (x64 & arm64, Clang+LLD) and enforce automated binary audits (`scripts/audit-binary.js`) across Linux glibc/musl, macOS, and Windows.
+- Ship prebuilds-only npm tarballs with zero lifecycle scripts (removing `install.js`, `binding.gyp`, and C sources from published tarballs) and `"preferUnplugged": true` for Yarn Berry PnP, eliminating blocked-script errors/warnings across `pnpm` v10–v12+, `npm`, `Yarn`, `Bun`, and `Deno` (unsupported platforms now throw a clear error with a link to request prebuild support).
+- Make `@types/node` genuinely optional in `index.d.ts` (resolving digests to `Buffer` when `@types/node` is active and `Uint8Array` otherwise) and prevent `StreamInput` from accepting plain `string` values at compile time.
+- Fix Windows MSVC builds in paths containing spaces by stripping Node's unquoted `-fprofile-use=$(SolutionDir)node.profdata` flag and fixing `EnableIntrinsicFunctions` in `binding.gyp`.
 - Include `/xxHash/LICENSE` in published npm tarballs and update `engines.node` to `>=16.0.0`.
 
 ## v2.1.2
