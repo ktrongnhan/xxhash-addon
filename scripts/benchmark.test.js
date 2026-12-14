@@ -405,10 +405,60 @@ test('benchmark-summary generates valid SVG charts and embeds them in README wit
     assert.doesNotMatch(latSvg, /NaN|undefined/);
 
     const updatedReadme = fs.readFileSync(readmeFile, 'utf8');
-    assert.match(updatedReadme, /!\[32 MB Distinct-Chunk Streaming Throughput \(Node 24 LTS\)\]\(assets\/benchmark-streaming\.svg\)/);
-    assert.match(updatedReadme, /!\[Mixed Real-World Keys Latency \(Node 24 LTS\)\]\(assets\/benchmark-latency\.svg\)/);
+    assert.match(
+      updatedReadme,
+      /!\[32 MB Distinct-Chunk Streaming Throughput \(Node 24 LTS\)\]\(https:\/\/raw\.githubusercontent\.com\/ktrongnhan\/xxhash-addon\/master\/assets\/benchmark-streaming\.svg\)/
+    );
+    assert.match(
+      updatedReadme,
+      /!\[Mixed Real-World Keys Latency \(Node 24 LTS\)\]\(https:\/\/raw\.githubusercontent\.com\/ktrongnhan\/xxhash-addon\/master\/assets\/benchmark-latency\.svg\)/
+    );
     assert.match(updatedReadme, /GitHub Actions Benchmarks/);
     assert.doesNotMatch(updatedReadme, /<details>|Full numeric tables|\| Platform \| Compiler \|/);
+  });
+});
+
+test('benchmark-summary propagates dynamic xxhashVersion and Node headline title without hardcoding', () => {
+  withTempDir((dir) => {
+    const artDir = path.join(dir, 'artifacts');
+    const chartsDir = path.join(dir, 'assets');
+    fs.mkdirSync(artDir);
+    const run = makeRun({
+      nodeMajor: 22,
+      entries: [
+        makeEntry({
+          suite: 'streaming',
+          scenario: 'stream_32mb_64KB',
+          competitor: 'current',
+          algorithm: 'xxh3',
+          contract: 'stream_buffer',
+          bytes: 33554432,
+          median_ns: 1000000,
+          median_gbps: 33.55
+        }),
+        makeEntry({
+          suite: 'streaming',
+          scenario: 'stream_32mb_64KB',
+          competitor: 'baseline',
+          algorithm: 'xxh3',
+          contract: 'stream_buffer',
+          bytes: 33554432,
+          median_ns: 2000000,
+          median_gbps: 16.78
+        })
+      ]
+    });
+    run.metadata.xxhashVersion = '0.9.0';
+    fs.writeFileSync(path.join(artDir, 'run.json'), JSON.stringify(run));
+    const summaryFile = path.join(dir, 'summary.md');
+
+    const res = runSummary([artDir, summaryFile, '--charts-dir', chartsDir]);
+    assert.equal(res.status, 0, `expected exit 0, stderr=${res.stderr}`);
+    const report = fs.readFileSync(summaryFile, 'utf8');
+    assert.match(report, /Node 22 LTS Headline/);
+    assert.doesNotMatch(report, /Node 24 LTS Headline/);
+    assert.match(report, /xxHash v0\.9\.0/);
+    assert.match(fs.readFileSync(path.join(chartsDir, 'benchmark-streaming.svg'), 'utf8'), /xxHash v0\.9\.0/);
   });
 });
 

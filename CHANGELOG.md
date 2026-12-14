@@ -13,15 +13,19 @@
 - Add `digestInt`, `digestHex`, `clone`, `byteLength`, and chainable `update` / `reset` to all streaming hashers.
 - Accept `Buffer`, `TypedArray`, `DataView`, `ArrayBuffer`, `SharedArrayBuffer`, and UTF-8 `string` inputs across all one-shot and streaming APIs, and `number` / `bigint` / binary / omitted seeds in constructors.
 
+### Compatibility Notes
+- Require Node.js `>=16.0.0` (raised from `>=8.6.0`).
+- Ship prebuilds-only npm tarballs with zero lifecycle scripts (removing `install.js`, `binding.gyp`, and C sources from published tarballs) and `"preferUnplugged": true` for Yarn Berry PnP, eliminating blocked-script errors/warnings across `pnpm` v10–v12+, `npm`, `Yarn`, `Bun`, and `Deno` (platforms outside the 8 prebuilt targets now throw an actionable error with a link to request support instead of attempting source compilation).
+- `hash()` and `digest()` now allocate from Node's `Buffer.allocUnsafe()` slab pool (non-transferable on Node 22+; copy via `new Uint8Array(buf)` if transferring to a worker).
+
 ### Fixes & Security
 - Always-on runtime argument, bounds, and seed/secret validation (eliminating undefined behavior / crashes on invalid inputs and fixing constructor error-path memory leaks).
 - Encapsulate internal hasher state in ES2022 `#private` fields and make secret buffers immutable private copies.
 - Thread-safe eager x86 SIMD dispatch initialization on Windows (`InitOnceExecuteOnce`) and POSIX.
 - Upgrade Linux glibc prebuilds to `manylinux_2_28` (x64 & arm64, Clang+LLD) and enforce automated binary audits (`scripts/audit-binary.js`) across Linux glibc/musl, macOS, and Windows.
-- Ship prebuilds-only npm tarballs with zero lifecycle scripts (removing `install.js`, `binding.gyp`, and C sources from published tarballs) and `"preferUnplugged": true` for Yarn Berry PnP, eliminating blocked-script errors/warnings across `pnpm` v10–v12+, `npm`, `Yarn`, `Bun`, and `Deno` (unsupported platforms now throw a clear error with a link to request prebuild support).
 - Make `@types/node` genuinely optional in `index.d.ts` (resolving digests to `Buffer` when `@types/node` is active and `Uint8Array` otherwise) and prevent `StreamInput` from accepting plain `string` values at compile time.
 - Fix Windows MSVC builds in paths containing spaces by stripping Node's unquoted `-fprofile-use=$(SolutionDir)node.profdata` flag and fixing `EnableIntrinsicFunctions` in `binding.gyp`.
-- Include `/xxHash/LICENSE` in published npm tarballs and update `engines.node` to `>=16.0.0`.
+- Include `/xxHash/LICENSE` in published npm tarballs.
 
 ## v2.1.2
 ### Fixes

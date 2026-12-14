@@ -50,7 +50,7 @@ jobs:
       - name: Prepare and validate version
         id: check
         run: |
-          if [ "$GITHUB_REF" != refs/heads/master ]; then
+          if [ "$DRY_RUN" != true ] && [ "$GITHUB_REF" != refs/heads/master ]; then
             echo '::error::Start releases from master.'
             exit 1
           fi

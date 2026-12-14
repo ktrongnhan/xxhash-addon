@@ -132,7 +132,7 @@ function buildOracleBinaries(tmpDir, opts) {
   if (needOracle) {
     oracleBin = path.join(tmpDir, `xxh_oracle${ext}`);
     compileC(cc, [ORACLE_SRC, path.join(XXHASH_DIR, 'xxhash.c')], oracleBin, [
-      /(?:^|[\\/])(cl|clang-cl)(?:\.exe)?$/i.test(cc) ? '/DXXH_VECTOR=0' : '-DXXH_VECTOR=0'
+      isMsvcCompiler(cc) ? '/DXXH_VECTOR=0' : '-DXXH_VECTOR=0'
     ]);
   }
 
@@ -150,7 +150,7 @@ function buildOracleBinaries(tmpDir, opts) {
       path.join(cliDir, 'xsum_sanity_check.c')
     ];
     compileC(cc, cliSources, xxhsumBin, [
-      /(?:^|[\\/])(cl|clang-cl)(?:\.exe)?$/i.test(cc) ? `/I${cliDir}` : `-I${cliDir}`
+      isMsvcCompiler(cc) ? `/I${cliDir}` : `-I${cliDir}`
     ]);
   }
 

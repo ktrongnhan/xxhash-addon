@@ -10,16 +10,18 @@ on:
         default: false
 
 jobs:
-  # ─── 1. Compiler-less Linux glibc runtime matrix (Node 16 / glibc 2.28 -> Node 26) ───
-  verify-runtime-linux-glibc:
+  # ─── 1. Compiler-less Linux glibc & musl runtime matrix (Node 16 -> 26) ───
+  verify-runtime-linux:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: ${{ inputs.fail_fast }}
       matrix:
         include:
-          - { runner: ubuntu-latest, arch: x64 }
-          - { runner: ubuntu-24.04-arm, arch: arm64 }
-    name: Runtime linux-${{ matrix.arch }} glibc (Node 16–26, no compiler)
+          - { runner: ubuntu-latest, arch: x64, libc: glibc, tags: '16-buster-slim 18-slim 20-slim 22-slim 24-slim 26-slim' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, libc: glibc, tags: '16-buster-slim 18-slim 20-slim 22-slim 24-slim 26-slim' }
+          - { runner: ubuntu-latest, arch: x64, libc: musl, tags: '16-alpine 18-alpine 20-alpine 22-alpine 24-alpine 26-alpine' }
+          - { runner: ubuntu-24.04-arm, arch: arm64, libc: musl, tags: '16-alpine 18-alpine 20-alpine 22-alpine 24-alpine 26-alpine' }
+    name: Runtime linux-${{ matrix.arch }} ${{ matrix.libc }} (Node 16–26, no compiler)
     steps:
       - uses: actions/checkout@v4
 
@@ -28,16 +30,17 @@ jobs:
           name: test-tarballs
           path: tarballs
 
-      - name: Verify prebuilt tarball across compiler-less Node 16–26 glibc containers
+      - name: Verify prebuilt tarball across compiler-less Node 16–26 containers
         env:
           FAIL_FAST: ${{ inputs.fail_fast }}
+          IMAGE_TAGS: ${{ matrix.tags }}
         run: |
           STATUS=0
-          for TAG in 16-buster-slim 18-slim 20-slim 22-slim 24-slim 26-slim; do
-            echo "::group::linux-${{ matrix.arch }} glibc — node:${TAG}"
+          for TAG in $IMAGE_TAGS; do
+            echo "::group::linux-${{ matrix.arch }} ${{ matrix.libc }} — node:${TAG}"
             if ! docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${TAG}" sh -eu -c '
               echo "Node: $(node -v) | npm: $(npm -v)"
-              ldd --version | head -n 1 || true
+              ldd --version 2>&1 | head -n 1 || true
               if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
                 echo "ERROR: Expected compiler-less container" >&2
                 exit 1
@@ -48,7 +51,7 @@ jobs:
                 --scenario prebuilt-default \
                 --run-full-suite
             '; then
-              echo "::error::Failed on linux-${{ matrix.arch }} glibc node:${TAG}"
+              echo "::error::Failed on linux-${{ matrix.arch }} ${{ matrix.libc }} node:${TAG}"
               STATUS=1
               echo "::endgroup::"
               if [ "$FAIL_FAST" = "true" ]; then exit 1; fi
@@ -58,54 +61,7 @@ jobs:
           done
           exit $STATUS
 
-  # ─── 2. Compiler-less Linux musl (Alpine) runtime matrix (Node 16 -> 26) ───
-  verify-runtime-linux-musl:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: ${{ inputs.fail_fast }}
-      matrix:
-        include:
-          - { runner: ubuntu-latest, arch: x64 }
-          - { runner: ubuntu-24.04-arm, arch: arm64 }
-    name: Runtime linux-${{ matrix.arch }} musl (Node 16–26, no compiler)
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: test-tarballs
-          path: tarballs
-
-      - name: Verify prebuilt tarball across compiler-less Node 16–26 Alpine containers
-        env:
-          FAIL_FAST: ${{ inputs.fail_fast }}
-        run: |
-          STATUS=0
-          for VER in 16 18 20 22 24 26; do
-            echo "::group::linux-${{ matrix.arch }} musl — node:${VER}-alpine"
-            if ! docker run --rm -v "${{ github.workspace }}:/work" -w /work "node:${VER}-alpine" sh -eu -c '
-              echo "Node: $(node -v) | npm: $(npm -v)"
-              if command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || command -v make >/dev/null 2>&1; then
-                echo "ERROR: Expected compiler-less Alpine container" >&2
-                exit 1
-              fi
-              node test/consumer/verify-install.js \
-                --tarball tarballs/xxhash-addon-prebuilt.tgz \
-                --pm npm \
-                --scenario prebuilt-default \
-                --run-full-suite
-            '; then
-              echo "::error::Failed on linux-${{ matrix.arch }} musl node:${VER}-alpine"
-              STATUS=1
-              echo "::endgroup::"
-              if [ "$FAIL_FAST" = "true" ]; then exit 1; fi
-            else
-              echo "::endgroup::"
-            fi
-          done
-          exit $STATUS
-
-  # ─── 3. macOS & Windows prebuilt runtime matrix (Node 18/20 -> 26, compilers blocked) ───
+  # ─── 2. macOS & Windows prebuilt runtime matrix (Node 18/20 -> 26, compilers blocked) ───
   verify-runtime-darwin-win32:
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -126,102 +82,37 @@ jobs:
           name: test-tarballs
           path: tarballs
 
-      - name: Setup Node 18
+      - name: Verify prebuild on Node 18
         if: ${{ !cancelled() && steps.download.outcome == 'success' && matrix.include_node18 }}
-        uses: actions/setup-node@v4
+        uses: ./.github/actions/verify-node-prebuild
         with:
-          node-version: 18
+          node-version: '18'
 
-      - name: Verify prebuild on Node 18 (compilers blocked)
-        if: ${{ !cancelled() && steps.download.outcome == 'success' && matrix.include_node18 }}
-        shell: bash
-        run: |
-          echo "Active Node: $(node -v)"
-          test "$(node -p 'process.versions.node.split(".")[0]')" = "18"
-          node test/consumer/verify-install.js \
-            --tarball tarballs/xxhash-addon-prebuilt.tgz \
-            --pm npm \
-            --scenario prebuilt-default \
-            --block-compilers \
-            --run-full-suite
-
-      - name: Setup Node 20
+      - name: Verify prebuild on Node 20
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        uses: actions/setup-node@v4
+        uses: ./.github/actions/verify-node-prebuild
         with:
-          node-version: 20
+          node-version: '20'
 
-      - name: Verify prebuild on Node 20 (compilers blocked)
+      - name: Verify prebuild on Node 22
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          echo "Active Node: $(node -v)"
-          test "$(node -p 'process.versions.node.split(".")[0]')" = "20"
-          node test/consumer/verify-install.js \
-            --tarball tarballs/xxhash-addon-prebuilt.tgz \
-            --pm npm \
-            --scenario prebuilt-default \
-            --block-compilers \
-            --run-full-suite
-
-      - name: Setup Node 22
-        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        uses: actions/setup-node@v4
+        uses: ./.github/actions/verify-node-prebuild
         with:
-          node-version: 22
+          node-version: '22'
 
-      - name: Verify prebuild on Node 22 (compilers blocked)
+      - name: Verify prebuild on Node 24
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          echo "Active Node: $(node -v)"
-          test "$(node -p 'process.versions.node.split(".")[0]')" = "22"
-          node test/consumer/verify-install.js \
-            --tarball tarballs/xxhash-addon-prebuilt.tgz \
-            --pm npm \
-            --scenario prebuilt-default \
-            --block-compilers \
-            --run-full-suite
-
-      - name: Setup Node 24
-        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        uses: actions/setup-node@v4
+        uses: ./.github/actions/verify-node-prebuild
         with:
-          node-version: 24
+          node-version: '24'
 
-      - name: Verify prebuild on Node 24 (compilers blocked)
+      - name: Verify prebuild on Node 26
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          echo "Active Node: $(node -v)"
-          test "$(node -p 'process.versions.node.split(".")[0]')" = "24"
-          node test/consumer/verify-install.js \
-            --tarball tarballs/xxhash-addon-prebuilt.tgz \
-            --pm npm \
-            --scenario prebuilt-default \
-            --block-compilers \
-            --run-full-suite
-
-      - name: Setup Node 26
-        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        uses: actions/setup-node@v4
+        uses: ./.github/actions/verify-node-prebuild
         with:
-          node-version: 26
+          node-version: '26'
 
-      - name: Verify prebuild on Node 26 (compilers blocked)
-        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          echo "Active Node: $(node -v)"
-          test "$(node -p 'process.versions.node.split(".")[0]')" = "26"
-          node test/consumer/verify-install.js \
-            --tarball tarballs/xxhash-addon-prebuilt.tgz \
-            --pm npm \
-            --scenario prebuilt-default \
-            --block-compilers \
-            --run-full-suite
-
-  # ─── 4. Package manager & install scenario matrix (Linux glibc, macOS, Windows) ───
+  # ─── 3. Package manager & install scenario matrix (Linux glibc, macOS, Windows) ───
   verify-pm-host:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -229,8 +120,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: PM matrix (9 PMs × 5 scenarios) on ${{ matrix.os }}
-    env:
-      FAIL_FAST: ${{ inputs.fail_fast }}
     steps:
       - uses: actions/checkout@v4
 
@@ -252,109 +141,50 @@ jobs:
 
       - name: PM npm-bundled (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          npm --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm npm --pm-bin npm --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: npm, bin: npm, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM npm-12 (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          PM_DIR="$RUNNER_TEMP/pm-npm12"
-          mkdir -p "$PM_DIR"
-          npm install --prefix "$PM_DIR" --no-audit --no-fund npm@12
-          PM_BIN="$PM_DIR/node_modules/.bin/npm"
-          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/npm.cmd")"
-          "$PM_BIN" --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm npm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: npm, bin: npm, package: 'npm@12', tool-dir: pm-npm12, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM pnpm-10 (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          PM_DIR="$RUNNER_TEMP/pm-pnpm10"
-          mkdir -p "$PM_DIR"
-          npm install --prefix "$PM_DIR" --no-audit --no-fund pnpm@10
-          PM_BIN="$PM_DIR/node_modules/.bin/pnpm"
-          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/pnpm.cmd")"
-          "$PM_BIN" --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm pnpm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: pnpm, bin: pnpm, package: 'pnpm@10', tool-dir: pm-pnpm10, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM pnpm-latest (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          PM_DIR="$RUNNER_TEMP/pm-pnpm-latest"
-          mkdir -p "$PM_DIR"
-          npm install --prefix "$PM_DIR" --no-audit --no-fund pnpm@latest
-          PM_BIN="$PM_DIR/node_modules/.bin/pnpm"
-          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/pnpm.cmd")"
-          "$PM_BIN" --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm pnpm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: pnpm, bin: pnpm, package: 'pnpm@latest', tool-dir: pm-pnpm-latest, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM yarn-classic (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          PM_DIR="$RUNNER_TEMP/pm-yarn1"
-          mkdir -p "$PM_DIR"
-          npm install --prefix "$PM_DIR" --no-audit --no-fund yarn@1
-          PM_BIN="$PM_DIR/node_modules/.bin/yarn"
-          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/yarn.cmd")"
-          "$PM_BIN" --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm yarn-classic --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: yarn-classic, bin: yarn, package: 'yarn@1', tool-dir: pm-yarn1, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM yarn-berry-pnp (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          PM_DIR="$RUNNER_TEMP/pm-yarn4"
-          mkdir -p "$PM_DIR"
-          npm install --prefix "$PM_DIR" --no-audit --no-fund @yarnpkg/cli-dist
-          PM_BIN="$PM_DIR/node_modules/.bin/yarn"
-          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/yarn.cmd")"
-          "$PM_BIN" --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm yarn-pnp --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: yarn-pnp, bin: yarn, package: '@yarnpkg/cli-dist', tool-dir: pm-yarn4, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM yarn-berry-nm (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          PM_DIR="$RUNNER_TEMP/pm-yarn4"
-          if [ ! -d "$PM_DIR/node_modules/@yarnpkg/cli-dist" ]; then
-            mkdir -p "$PM_DIR"
-            npm install --prefix "$PM_DIR" --no-audit --no-fund @yarnpkg/cli-dist
-          fi
-          PM_BIN="$PM_DIR/node_modules/.bin/yarn"
-          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_DIR/node_modules/.bin/yarn.cmd")"
-          "$PM_BIN" --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm yarn-nm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: yarn-nm, bin: yarn, package: '@yarnpkg/cli-dist', tool-dir: pm-yarn4, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM bun (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          bun --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm bun --pm-bin bun --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: bun, bin: bun, fail-fast: '${{ inputs.fail_fast }}' }
 
       - name: PM deno (all 5 scenarios)
         if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
-        shell: bash
-        run: |
-          deno --version
-          FF=""; [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
-          node test/consumer/verify-install.js --tarball-dir tarballs --pm deno --pm-bin deno --all-scenarios --block-compilers $FF
+        uses: ./.github/actions/run-pm-scenarios
+        with: { pm: deno, bin: deno, fail-fast: '${{ inputs.fail_fast }}' }
 
-  # ─── 5. Package manager & install scenario matrix on Alpine musl ───
+  # ─── 4. Package manager & install scenario matrix on Alpine musl ───
   verify-pm-alpine:
     runs-on: ubuntu-latest
     name: PM matrix (7 PMs × 5 scenarios) on Alpine musl
@@ -415,7 +245,7 @@ jobs:
             exit $STATUS
           '
 
-  # ─── 6. TypeScript matrix + publint + attw ─────────────────────────
+  # ─── 5. TypeScript matrix + publint + attw ─────────────────────────
   verify-typescript:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -446,7 +276,7 @@ jobs:
             --ts-version "${{ matrix.ts_version }}" \
             ${{ matrix.linters }}
 
-  # ─── 7. Real-world ecosystem toolchains & bundlers ─────────────────
+  # ─── 6. Real-world ecosystem toolchains & bundlers ─────────────────
   verify-toolchains:
     runs-on: ${{ matrix.os }}
     strategy:

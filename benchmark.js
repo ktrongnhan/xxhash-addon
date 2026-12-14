@@ -31,6 +31,7 @@ const HAS_ZLIB_CRC32 = typeof zlib.crc32 === 'function';
 const HAS_GC = typeof global.gc === 'function';
 
 const ALGORITHMS = ['xxh32', 'xxh64', 'xxh3', 'xxh128'];
+const ALL_ALGORITHMS = [...ALGORITHMS, 'crc32'];
 const ALGO_DISPLAY = {
   xxh32: 'XXH32',
   xxh64: 'XXH64',
@@ -100,7 +101,7 @@ function createPrng(seed) {
 }
 
 // ── Fair Node Readable consumer for competitors without a built-in hashStream ──
-function consumeReadableBuffer(stream, createHasher) {
+function consumeReadable(stream, createHasher, digestMethod) {
   return new Promise((resolve, reject) => {
     const h = createHasher();
     let settled = false;
@@ -116,39 +117,7 @@ function consumeReadableBuffer(stream, createHasher) {
       if (!settled) {
         settled = true;
         cleanup();
-        resolve(h.digestBuffer());
-      }
-    }
-    function onError(err) {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        reject(err);
-      }
-    }
-    stream.on('error', onError);
-    stream.on('end', onEnd);
-    stream.on('data', onData);
-  });
-}
-
-function consumeReadableInt(stream, createHasher) {
-  return new Promise((resolve, reject) => {
-    const h = createHasher();
-    let settled = false;
-    function cleanup() {
-      stream.removeListener('data', onData);
-      stream.removeListener('end', onEnd);
-      stream.removeListener('error', onError);
-    }
-    function onData(chunk) {
-      h.update(chunk);
-    }
-    function onEnd() {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        resolve(h.digestInt());
+        resolve(h[digestMethod]());
       }
     }
     function onError(err) {
@@ -169,16 +138,11 @@ function loadBaselineModule() {
   const dir = process.env.BENCHMARK_BASELINE_DIR;
   if (!dir) return null;
   const resolved = path.resolve(dir);
-  const candidates = [
-    path.join(resolved, 'node_modules', 'xxhash-addon'),
-    resolved
-  ];
-  for (const modDir of candidates) {
+  for (const modDir of [path.join(resolved, 'node_modules', 'xxhash-addon'), resolved]) {
     const pkgPath = path.join(modDir, 'package.json');
     if (fs.existsSync(pkgPath)) {
       const basePkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      const mod = require(modDir);
-      return { version: basePkg.version || 'published', mod };
+      return { version: basePkg.version || 'published', mod: require(modDir) };
     }
   }
   throw new Error(`BENCHMARK_BASELINE_DIR=${dir} does not contain xxhash-addon`);
@@ -222,7 +186,7 @@ function createCompetitors() {
 
   competitors.push({
     id: 'current',
-    label: `xxhash-addon (current)`,
+    label: 'xxhash-addon (current)',
     version: `${pkg.version}-dev`,
     algorithms: {
       xxh32: wrapCurrentAlgo(currentMod.XXHash32, 'u32', false),
@@ -259,7 +223,7 @@ function createCompetitors() {
         hashStringInt: null,
         createStreaming,
         hashStreamBuffer: {
-          fn: (stream) => consumeReadableBuffer(stream, () => createStreaming(zeroSeed)),
+          fn: (stream) => consumeReadable(stream, () => createStreaming(zeroSeed), 'digestBuffer'),
           emulated: true
         },
         hashStreamInt: null,
@@ -312,7 +276,7 @@ function createCompetitors() {
           createStreaming: createCrcStreaming,
           hashStreamBuffer: null,
           hashStreamInt: {
-            fn: (stream) => consumeReadableInt(stream, createCrcStreaming),
+            fn: (stream) => consumeReadable(stream, createCrcStreaming, 'digestInt'),
             emulated: true
           },
           withSeed: null,
@@ -323,15 +287,6 @@ function createCompetitors() {
       }
     });
   }
-
-  // ── Future competitor slot ──
-  // Add an entry with the same shape:
-  // {
-  //   id: 'competitor_id',
-  //   label: 'Display Name',
-  //   version: '1.0.0',
-  //   algorithms: { xxh32?: {...}, xxh64?: {...}, xxh3?: {...}, xxh128?: {...}, crc32?: {...} }
-  // }
 
   return competitors;
 }
@@ -344,6 +299,14 @@ function buildCorpus() {
   const slab32M = Buffer.allocUnsafeSlow(SLAB_BYTES);
   prng.fillBuffer(slab32M);
 
+  function sliceSlab(slab, count, size) {
+    const out = new Array(count);
+    for (let i = 0; i < count; i++) {
+      out[i] = Buffer.from(slab.buffer, slab.byteOffset + i * size, size);
+    }
+    return out;
+  }
+
   // One-shot rings of distinct Buffer instances (power-of-2 length for 1-cycle indexing).
   const oneshotRings = new Map();
   for (const size of ONESHOT_SIZES) {
@@ -355,30 +318,16 @@ function buildCorpus() {
       while (count * 2 <= Math.min(4096, Math.floor(targetTotal / size))) count *= 2;
       const ringSlab = Buffer.allocUnsafeSlow(count * size);
       prng.fillBuffer(ringSlab);
-      const ring = new Array(count);
-      for (let i = 0; i < count; i++) {
-        ring[i] = Buffer.from(ringSlab.buffer, ringSlab.byteOffset + i * size, size);
-      }
-      oneshotRings.set(size, ring);
+      oneshotRings.set(size, sliceSlab(ringSlab, count, size));
     } else {
-      const count = SLAB_BYTES / size; // 512 (64KB), 128 (256KB), 32 (1MB), 2 (16MB)
-      const ring = new Array(count);
-      for (let i = 0; i < count; i++) {
-        ring[i] = Buffer.from(slab32M.buffer, slab32M.byteOffset + i * size, size);
-      }
-      oneshotRings.set(size, ring);
+      oneshotRings.set(size, sliceSlab(slab32M, SLAB_BYTES / size, size));
     }
   }
 
   // Distinct sequential chunks covering the full 32 MB slab for streaming.
   const streamingSlabs = new Map();
   for (const chunkSize of STREAMING_CHUNK_SIZES) {
-    const count = SLAB_BYTES / chunkSize;
-    const chunks = new Array(count);
-    for (let i = 0; i < count; i++) {
-      chunks[i] = Buffer.from(slab32M.buffer, slab32M.byteOffset + i * chunkSize, chunkSize);
-    }
-    streamingSlabs.set(chunkSize, chunks);
+    streamingSlabs.set(chunkSize, sliceSlab(slab32M, SLAB_BYTES / chunkSize, chunkSize));
   }
 
   // Async stream distinct chunks covering 16 MB of the slab.
@@ -393,17 +342,13 @@ function buildCorpus() {
   for (let i = 0; i < 1024; i++) {
     const kind = i & 3;
     if (kind === 0) {
-      // Short ID / composite cache key (10–18 B)
       mixedKeyStrings[i] = i & 4 ? `usr:${100000 + i}` : `k:${prng.hex(10)}`;
     } else if (kind === 1) {
-      // 36-char UUIDv4
       mixedKeyStrings[i] =
         `${prng.hex(8)}-${prng.hex(4)}-4${prng.hex(3)}-a${prng.hex(3)}-${prng.hex(12)}`;
     } else if (kind === 2) {
-      // 64-char SHA-256 style hex token
       mixedKeyStrings[i] = prng.hex(64);
     } else {
-      // Realistic REST/URL cache key (48–112 B)
       const p1 = paths[prng.nextU32() % paths.length];
       const p2 = paths[prng.nextU32() % paths.length];
       const extra = (i & 8) ? `&cursor=${prng.hex(16)}&region=us-east-1` : '';
@@ -429,7 +374,7 @@ function buildCorpus() {
     const tags = [];
     for (let t = 0; t < tagCount; t++) tags.push(`tag-${prng.hex(6)}`);
     const padLen = 200 + (prng.nextU32() % 1200);
-    const obj = {
+    jsonStrings[i] = JSON.stringify({
       id: `evt_${prng.hex(16)}`,
       ts: 1730000000000 + i * 137,
       service: services[i % services.length],
@@ -439,8 +384,7 @@ function buildCorpus() {
       tags,
       trace: prng.hex(32),
       payload: prng.hex(padLen)
-    };
-    jsonStrings[i] = JSON.stringify(obj);
+    });
   }
   const jsonBuffers = jsonStrings.map((s) => Buffer.from(s, 'utf8'));
   const jsonAvgBytes = jsonBuffers.reduce((acc, b) => acc + b.byteLength, 0) / jsonBuffers.length;
@@ -511,15 +455,9 @@ async function verifyCompetitors(competitors, corpus) {
   };
   const fourChunks = corpus.streamingSlabs.get(16384).slice(0, 4);
   const fourJoined = Buffer.concat(fourChunks);
-  const mixedChunks = [
-    corpus.oneshotRings.get(16)[0],
-    corpus.oneshotRings.get(64)[0],
-    corpus.oneshotRings.get(256)[0],
-    corpus.oneshotRings.get(1024)[0],
-    corpus.oneshotRings.get(4096)[0]
-  ];
+  const mixedChunks = [16, 64, 256, 1024, 4096].map((sz) => corpus.oneshotRings.get(sz)[0]);
   const mixedJoined = Buffer.concat(mixedChunks);
-  const consSample = `req:42:user:17:tenant:3`;
+  const consSample = 'req:42:user:17:tenant:3';
 
   const workloadStrSamples = [
     ['verify_utf8', 'héllo 日本語 🚀 verification-vector-2026'],
@@ -553,13 +491,35 @@ async function verifyCompetitors(competitors, corpus) {
     });
   }
 
-  const secret192 = Buffer.alloc(192);
-  createPrng(0x5ec5e7).fillBuffer(secret192);
+  const secret192 = createPrng(0x5ec5e7).fillBuffer(Buffer.alloc(192));
   const seed4 = Buffer.from([0x00, 0x00, 0x00, 0x2a]); // 42 BE
   const seed8 = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a]); // 42n BE
 
   function toBig(val) {
     return typeof val === 'bigint' ? val : BigInt(val >>> 0);
+  }
+
+  function makeExpectation(initHex = null) {
+    const ref = { hex: initHex, big: initHex !== null ? BigInt('0x' + initHex) : null };
+    return {
+      ref,
+      checkHex(gotHex, msg) {
+        if (ref.hex === null) {
+          ref.hex = gotHex;
+          ref.big = BigInt('0x' + gotHex);
+        } else {
+          assert.strictEqual(gotHex, ref.hex, msg);
+        }
+      },
+      checkBig(gotVal, msg) {
+        const gotBig = toBig(gotVal);
+        if (ref.big === null) {
+          ref.big = gotBig;
+        } else {
+          assert.strictEqual(gotBig, ref.big, msg);
+        }
+      }
+    };
   }
 
   // Verify all 4 xxHash algorithms across every timed input size, corpus, view, and facade.
@@ -574,37 +534,13 @@ async function verifyCompetitors(competitors, corpus) {
       for (let idx = 0; idx < sampleCount; idx++) {
         const sample = ring[idx];
         const tag = `${sizeLabel(size)}[${idx}]`;
-        let expectedHex = size === 0 ? emptyRefHex[algo] : null;
-        let expectedBig = expectedHex !== null ? BigInt('0x' + expectedHex) : null;
+        const exp = makeExpectation(size === 0 ? emptyRefHex[algo] : null);
 
         for (const comp of impls) {
           const api = comp.algorithms[algo];
-          if (api.hashBuffer) {
-            const gotHex = api.hashBuffer.fn(sample).toString('hex');
-            if (expectedHex === null) {
-              expectedHex = gotHex;
-              expectedBig = BigInt('0x' + gotHex);
-            } else {
-              assert.strictEqual(gotHex, expectedHex, `${comp.id}.${algo}.hashBuffer(${tag}) mismatch`);
-            }
-          }
-          if (api.hashHex) {
-            const gotHex = api.hashHex.fn(sample);
-            if (expectedHex === null) {
-              expectedHex = gotHex;
-              expectedBig = BigInt('0x' + gotHex);
-            } else {
-              assert.strictEqual(gotHex, expectedHex, `${comp.id}.${algo}.hashHex(${tag}) mismatch`);
-            }
-          }
-          if (api.hashInt) {
-            const gotBig = toBig(api.hashInt.fn(sample));
-            if (expectedBig === null) {
-              expectedBig = gotBig;
-            } else {
-              assert.strictEqual(gotBig, expectedBig, `${comp.id}.${algo}.hashInt(${tag}) mismatch`);
-            }
-          }
+          if (api.hashBuffer) exp.checkHex(api.hashBuffer.fn(sample).toString('hex'), `${comp.id}.${algo}.hashBuffer(${tag}) mismatch`);
+          if (api.hashHex) exp.checkHex(api.hashHex.fn(sample), `${comp.id}.${algo}.hashHex(${tag}) mismatch`);
+          if (api.hashInt) exp.checkBig(api.hashInt.fn(sample), `${comp.id}.${algo}.hashInt(${tag}) mismatch`);
           // Cross-check one-shot against split-chunk streaming for <= 64 KB so a broken
           // size-specific fast path is caught even without a second competitor loaded.
           if (idx === 0 && size > 0 && size <= 65536 && api.createStreaming) {
@@ -613,10 +549,10 @@ async function verifyCompetitors(competitors, corpus) {
             h.reset();
             h.update(sample.subarray(0, mid));
             h.update(sample.subarray(mid));
-            if (h.digestBuffer && expectedHex !== null) {
+            if (h.digestBuffer && exp.ref.hex !== null) {
               assert.strictEqual(
                 h.digestBuffer().toString('hex'),
-                expectedHex,
+                exp.ref.hex,
                 `${comp.id}.${algo} streaming split(${tag}) != one-shot`
               );
             }
@@ -628,46 +564,23 @@ async function verifyCompetitors(competitors, corpus) {
     // 2. Every Suite 3 string & buffer workload sample.
     for (const [name, str] of workloadStrSamples) {
       const utf8Buf = Buffer.from(str, 'utf8');
-      let expectedHex = null;
-      let expectedBig = null;
+      const exp = makeExpectation();
       for (const comp of impls) {
         const api = comp.algorithms[algo];
-        if (api.hashBuffer) {
-          const bufHex = api.hashBuffer.fn(utf8Buf).toString('hex');
-          if (expectedHex === null) {
-            expectedHex = bufHex;
-            expectedBig = BigInt('0x' + bufHex);
-          } else {
-            assert.strictEqual(bufHex, expectedHex, `${comp.id}.${algo}.hashBuffer(${name}) mismatch`);
-          }
-        }
-        if (api.hashStringBuffer) {
-          const strHex = api.hashStringBuffer.fn(str).toString('hex');
-          assert.strictEqual(strHex, expectedHex, `${comp.id}.${algo}.hashStringBuffer(${name}) mismatch`);
-        }
-        if (api.hashStringInt) {
-          assert.strictEqual(
-            toBig(api.hashStringInt.fn(str)),
-            expectedBig,
-            `${comp.id}.${algo}.hashStringInt(${name}) mismatch`
-          );
-        }
+        if (api.hashBuffer) exp.checkHex(api.hashBuffer.fn(utf8Buf).toString('hex'), `${comp.id}.${algo}.hashBuffer(${name}) mismatch`);
+        if (api.hashStringBuffer) exp.checkHex(api.hashStringBuffer.fn(str).toString('hex'), `${comp.id}.${algo}.hashStringBuffer(${name}) mismatch`);
+        if (api.hashStringInt) exp.checkBig(api.hashStringInt.fn(str), `${comp.id}.${algo}.hashStringInt(${name}) mismatch`);
       }
     }
 
     // 3. Streaming (multi-chunk 64 KB + irregular sizes + reset reuse + clone) & async streams.
-    let expectedFourHex = null;
-    let expectedMixedHex = null;
+    const expFour = makeExpectation();
+    const expMixed = makeExpectation();
     for (const comp of impls) {
       const api = comp.algorithms[algo];
       if (api.hashBuffer) {
-        const hexFour = api.hashBuffer.fn(fourJoined).toString('hex');
-        if (expectedFourHex === null) expectedFourHex = hexFour;
-        else assert.strictEqual(hexFour, expectedFourHex, `${comp.id}.${algo}.hashBuffer(fourJoined) mismatch`);
-
-        const hexMixed = api.hashBuffer.fn(mixedJoined).toString('hex');
-        if (expectedMixedHex === null) expectedMixedHex = hexMixed;
-        else assert.strictEqual(hexMixed, expectedMixedHex, `${comp.id}.${algo}.hashBuffer(mixedJoined) mismatch`);
+        expFour.checkHex(api.hashBuffer.fn(fourJoined).toString('hex'), `${comp.id}.${algo}.hashBuffer(fourJoined) mismatch`);
+        expMixed.checkHex(api.hashBuffer.fn(mixedJoined).toString('hex'), `${comp.id}.${algo}.hashBuffer(mixedJoined) mismatch`);
       }
     }
 
@@ -677,18 +590,13 @@ async function verifyCompetitors(competitors, corpus) {
         const h = api.createStreaming();
         h.reset();
         for (const ch of fourChunks) h.update(ch);
-        if (h.digestBuffer) {
-          assert.strictEqual(h.digestBuffer().toString('hex'), expectedFourHex, `${comp.id}.${algo} streaming(4x16KB) mismatch`);
-        }
-        if (h.digestInt) {
-          assert.strictEqual(toBig(h.digestInt()), BigInt('0x' + expectedFourHex), `${comp.id}.${algo} streaming digestInt mismatch`);
-        }
+        if (h.digestBuffer) assert.strictEqual(h.digestBuffer().toString('hex'), expFour.ref.hex, `${comp.id}.${algo} streaming(4x16KB) mismatch`);
+        if (h.digestInt) assert.strictEqual(toBig(h.digestInt()), expFour.ref.big, `${comp.id}.${algo} streaming digestInt mismatch`);
+
         // Reset reuse with irregular chunk sizes.
         h.reset();
         for (const ch of mixedChunks) h.update(ch);
-        if (h.digestBuffer) {
-          assert.strictEqual(h.digestBuffer().toString('hex'), expectedMixedHex, `${comp.id}.${algo} streaming(reset+mixed) mismatch`);
-        }
+        if (h.digestBuffer) assert.strictEqual(h.digestBuffer().toString('hex'), expMixed.ref.hex, `${comp.id}.${algo} streaming(reset+mixed) mismatch`);
         if (typeof h.clone === 'function') {
           h.reset();
           h.update(mixedChunks[0]);
@@ -698,21 +606,17 @@ async function verifyCompetitors(competitors, corpus) {
             cloned.update(mixedChunks[i]);
           }
           const clonedDigest = typeof cloned.digestBuffer === 'function' ? cloned.digestBuffer() : cloned.digest();
-          assert.strictEqual(
-            clonedDigest.toString('hex'),
-            expectedMixedHex,
-            `${comp.id}.${algo} streaming clone() mismatch`
-          );
+          assert.strictEqual(clonedDigest.toString('hex'), expMixed.ref.hex, `${comp.id}.${algo} streaming clone() mismatch`);
         }
       }
 
       if (api.hashStreamBuffer) {
         const got = await api.hashStreamBuffer.fn(Readable.from(fourChunks));
-        assert.strictEqual(got.toString('hex'), expectedFourHex, `${comp.id}.${algo} hashStreamBuffer mismatch`);
+        assert.strictEqual(got.toString('hex'), expFour.ref.hex, `${comp.id}.${algo} hashStreamBuffer mismatch`);
       }
       if (api.hashStreamInt) {
         const got = await api.hashStreamInt.fn(Readable.from(fourChunks));
-        assert.strictEqual(toBig(got), BigInt('0x' + expectedFourHex), `${comp.id}.${algo} hashStreamInt mismatch`);
+        assert.strictEqual(toBig(got), expFour.ref.big, `${comp.id}.${algo} hashStreamInt mismatch`);
       }
     }
 
@@ -737,36 +641,33 @@ async function verifyCompetitors(competitors, corpus) {
     const seedBuf = algo === 'xxh32' ? seed4 : seed8;
     for (const size of [64, 65536]) {
       const sample = corpus.oneshotRings.get(size)[0];
-      let expectedSeededHex = null;
+      const lbl = sizeLabel(size);
+      const expSeeded = makeExpectation();
       for (const comp of impls) {
         const api = comp.algorithms[algo];
         if (api.createStreaming) {
           const hs = api.createStreaming(seedBuf);
           hs.update(sample);
-          if (hs.digestBuffer) {
-            const hex = hs.digestBuffer().toString('hex');
-            if (expectedSeededHex === null) expectedSeededHex = hex;
-            else assert.strictEqual(hex, expectedSeededHex, `${comp.id}.${algo} seeded stream(${sizeLabel(size)}) mismatch`);
-          }
+          if (hs.digestBuffer) expSeeded.checkHex(hs.digestBuffer().toString('hex'), `${comp.id}.${algo} seeded stream(${lbl}) mismatch`);
         }
       }
       for (const comp of impls) {
         const api = comp.algorithms[algo];
-        if (api.withSeed && expectedSeededHex !== null) {
+        if (api.withSeed && expSeeded.ref.hex !== null) {
           const bound = api.withSeed(seedVal);
-          assert.strictEqual(bound.hash(sample).toString('hex'), expectedSeededHex, `${comp.id}.${algo}.withSeed.hash(${sizeLabel(size)}) mismatch`);
-          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + expectedSeededHex), `${comp.id}.${algo}.withSeed.hashInt(${sizeLabel(size)}) mismatch`);
-          assert.strictEqual(bound.hashHex(sample), expectedSeededHex, `${comp.id}.${algo}.withSeed.hashHex(${sizeLabel(size)}) mismatch`);
+          assert.strictEqual(bound.hash(sample).toString('hex'), expSeeded.ref.hex, `${comp.id}.${algo}.withSeed.hash(${lbl}) mismatch`);
+          assert.strictEqual(toBig(bound.hashInt(sample)), expSeeded.ref.big, `${comp.id}.${algo}.withSeed.hashInt(${lbl}) mismatch`);
+          assert.strictEqual(bound.hashHex(sample), expSeeded.ref.hex, `${comp.id}.${algo}.withSeed.hashHex(${lbl}) mismatch`);
         }
         if (api.withSecret) {
           const bound = api.withSecret(secret192);
           const hex = bound.hash(sample).toString('hex');
-          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + hex), `${comp.id}.${algo}.withSecret(${sizeLabel(size)}) int/buf mismatch`);
+          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + hex), `${comp.id}.${algo}.withSecret(${lbl}) int/buf mismatch`);
         }
         if (api.withSecretAndSeed) {
           const bound = api.withSecretAndSeed(secret192, 42n);
           const hex = bound.hash(sample).toString('hex');
-          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + hex), `${comp.id}.${algo}.withSecretAndSeed(${sizeLabel(size)}) int/buf mismatch`);
+          assert.strictEqual(toBig(bound.hashInt(sample)), BigInt('0x' + hex), `${comp.id}.${algo}.withSecretAndSeed(${lbl}) int/buf mismatch`);
         }
       }
     }
@@ -782,8 +683,7 @@ async function verifyCompetitors(competitors, corpus) {
       assert.strictEqual(api.hashInt.fn(Buffer.alloc(0)), 0, `${comp.id}.crc32 empty vector mismatch`);
       for (const size of ONESHOT_SIZES) {
         const sample = corpus.oneshotRings.get(size)[0];
-        const expected = zlib.crc32(sample);
-        assert.strictEqual(api.hashInt.fn(sample), expected, `${comp.id}.crc32(${sizeLabel(size)}) mismatch`);
+        assert.strictEqual(api.hashInt.fn(sample), zlib.crc32(sample), `${comp.id}.crc32(${sizeLabel(size)}) mismatch`);
       }
       if (api.supportedViews) {
         for (const [size, views] of viewSamplesBySize) {
@@ -895,42 +795,17 @@ function calibrate(fn) {
   }
 }
 
-function runInterleavedGroup(groupTitle, entries) {
-  if (entries.length === 0) return [];
-  if (groupTitle) console.log(`\n${groupTitle}`);
-
-  // 1. Calibrate each candidate independently.
-  const itersList = entries.map((e) => calibrate(e.fn));
-
-  // 2. Warmup rounds (interleaved).
-  for (let w = 0; w < WARMUP; w++) {
-    for (let k = 0; k < entries.length; k++) {
-      gSink = (gSink ^ entries[k].fn(itersList[k])) | 0;
-    }
-  }
-
-  // 3. Measured rounds (rotated start offset per round + GC barrier between competitors).
-  const samples = entries.map(() => []);
-  for (let r = 0; r < RUNS; r++) {
-    for (let k = 0; k < entries.length; k++) {
-      const idx = (k + r) % entries.length;
-      if (HAS_GC) global.gc();
-      const t0 = process.hrtime.bigint();
-      gSink = (gSink ^ entries[idx].fn(itersList[idx])) | 0;
-      const elapsedNs = Number(process.hrtime.bigint() - t0);
-      samples[idx].push(elapsedNs / itersList[idx]);
-    }
-  }
-
-  // 4. Summarize & print.
+function finalizeGroupResults(entries, samples, itersList, isAsync) {
   const out = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    const stats = summarizeNs(samples[i], e.bytes, itersList[i]);
+    const stats = summarizeNs(samples[i], e.bytes, itersList ? itersList[i] : 1);
     const flag = stats.noisy ? ' [noisy]' : '';
-    const metric = e.bytes > 0
-      ? `${stats.median_ns.toFixed(1)} ns ±${stats.iqr_pct.toFixed(1)}% (${stats.median_gbps.toFixed(2)} GB/s)${flag}`
-      : `${stats.median_ns.toFixed(1)} ns ±${stats.iqr_pct.toFixed(1)}%${flag}`;
+    const metric = isAsync
+      ? `${(stats.median_ns / 1e6).toFixed(2)} ms ±${stats.iqr_pct.toFixed(1)}% (${stats.median_gbps.toFixed(2)} GB/s)${flag}`
+      : e.bytes > 0
+        ? `${stats.median_ns.toFixed(1)} ns ±${stats.iqr_pct.toFixed(1)}% (${stats.median_gbps.toFixed(2)} GB/s)${flag}`
+        : `${stats.median_ns.toFixed(1)} ns ±${stats.iqr_pct.toFixed(1)}%${flag}`;
     console.log(`  ${e.label.padEnd(44)} ${metric}`);
     out.push({
       suite: e.suite,
@@ -945,6 +820,31 @@ function runInterleavedGroup(groupTitle, entries) {
     });
   }
   return out;
+}
+
+function runInterleavedGroup(groupTitle, entries) {
+  if (entries.length === 0) return [];
+  if (groupTitle) console.log(`\n${groupTitle}`);
+
+  const itersList = entries.map((e) => calibrate(e.fn));
+  for (let w = 0; w < WARMUP; w++) {
+    for (let k = 0; k < entries.length; k++) {
+      gSink = (gSink ^ entries[k].fn(itersList[k])) | 0;
+    }
+  }
+
+  const samples = entries.map(() => []);
+  for (let r = 0; r < RUNS; r++) {
+    for (let k = 0; k < entries.length; k++) {
+      const idx = (k + r) % entries.length;
+      if (HAS_GC) global.gc();
+      const t0 = process.hrtime.bigint();
+      gSink = (gSink ^ entries[idx].fn(itersList[idx])) | 0;
+      samples[idx].push(Number(process.hrtime.bigint() - t0) / itersList[idx]);
+    }
+  }
+
+  return finalizeGroupResults(entries, samples, itersList, false);
 }
 
 async function runAsyncInterleavedGroup(groupTitle, entries) {
@@ -971,27 +871,7 @@ async function runAsyncInterleavedGroup(groupTitle, entries) {
     }
   }
 
-  const out = [];
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    const stats = summarizeNs(samples[i], e.bytes, 1);
-    const flag = stats.noisy ? ' [noisy]' : '';
-    console.log(
-      `  ${e.label.padEnd(44)} ${(stats.median_ns / 1e6).toFixed(2)} ms ±${stats.iqr_pct.toFixed(1)}% (${stats.median_gbps.toFixed(2)} GB/s)${flag}`
-    );
-    out.push({
-      suite: e.suite,
-      scenario: e.scenario,
-      competitor: e.competitor,
-      algorithm: e.algorithm,
-      contract: e.contract,
-      emulated: Boolean(e.emulated),
-      label: e.label,
-      ...(e.extra || {}),
-      ...stats
-    });
-  }
-  return out;
+  return finalizeGroupResults(entries, samples, null, true);
 }
 
 // ── Identical non-allocating anti-DCE loop builders per return contract ──
@@ -1008,37 +888,53 @@ function makeRingLoop(ring, fn, sinkKind) {
   if (sinkKind === 'buffer') {
     return (n) => {
       let acc = 0;
-      for (let i = 0; i < n; i++) {
-        const res = fn(ring[i & mask]);
-        acc = (acc ^ res[0]) | 0;
-      }
+      for (let i = 0; i < n; i++) acc = (acc ^ fn(ring[i & mask])[0]) | 0;
       return acc;
     };
   }
   if (sinkKind === 'u32') {
     return (n) => {
       let acc = 0;
-      for (let i = 0; i < n; i++) {
-        acc = (acc ^ fn(ring[i & mask])) | 0;
-      }
+      for (let i = 0; i < n; i++) acc = (acc ^ fn(ring[i & mask])) | 0;
       return acc;
     };
   }
   if (sinkKind === 'bigint') {
     return (n) => {
       let acc = 0;
-      for (let i = 0; i < n; i++) {
-        if (fn(ring[i & mask]) === 0n) acc = (acc + 1) | 0;
-      }
+      for (let i = 0; i < n; i++) if (fn(ring[i & mask]) === 0n) acc = (acc + 1) | 0;
       return acc;
     };
   }
   if (sinkKind === 'string') {
     return (n) => {
       let acc = 0;
-      for (let i = 0; i < n; i++) {
-        acc = (acc ^ fn(ring[i & mask]).charCodeAt(0)) | 0;
-      }
+      for (let i = 0; i < n; i++) acc = (acc ^ fn(ring[i & mask]).charCodeAt(0)) | 0;
+      return acc;
+    };
+  }
+  throw new Error(`Unknown sinkKind: ${sinkKind}`);
+}
+
+function makeIndexedLoop(stepFn, sinkKind) {
+  if (sinkKind === 'buffer') {
+    return (n) => {
+      let acc = 0;
+      for (let i = 0; i < n; i++) acc = (acc ^ stepFn(i)[0]) | 0;
+      return acc;
+    };
+  }
+  if (sinkKind === 'u32') {
+    return (n) => {
+      let acc = 0;
+      for (let i = 0; i < n; i++) acc = (acc ^ stepFn(i)) | 0;
+      return acc;
+    };
+  }
+  if (sinkKind === 'bigint') {
+    return (n) => {
+      let acc = 0;
+      for (let i = 0; i < n; i++) if (stepFn(i) === 0n) acc = (acc + 1) | 0;
       return acc;
     };
   }
@@ -1082,7 +978,7 @@ function runSuite1Oneshot(competitors, corpus) {
 
     // 1b. Integer output contract (all 4 algorithms + zlib.crc32)
     const intEntries = [];
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api || !api.hashInt) continue;
@@ -1105,7 +1001,7 @@ function runSuite1Oneshot(competitors, corpus) {
     // 1c. Hex string output contract at representative sizes
     if (ONESHOT_HEX_SIZES.includes(size)) {
       const hexEntries = [];
-      for (const algo of [...ALGORITHMS, 'crc32']) {
+      for (const algo of ALL_ALGORITHMS) {
         for (const comp of competitors) {
           const api = comp.algorithms[algo];
           if (!api || !api.hashHex) continue;
@@ -1140,38 +1036,27 @@ function runSuite2Streaming(competitors, corpus) {
     const lbl = sizeLabel(chunkSize);
     const entries = [];
 
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api || !api.createStreaming) continue;
         const h = api.createStreaming();
         const isBuf = typeof h.digestBuffer === 'function';
-        const contract = isBuf ? 'stream_buffer' : 'stream_int';
-        const fn = isBuf
-          ? (n) => {
-              let acc = 0;
-              for (let i = 0; i < n; i++) {
-                h.reset();
-                for (let c = 0; c < chunks.length; c++) h.update(chunks[c]);
-                acc = (acc ^ h.digestBuffer()[0]) | 0;
-              }
-              return acc;
-            }
-          : (n) => {
-              let acc = 0;
-              for (let i = 0; i < n; i++) {
-                h.reset();
-                for (let c = 0; c < chunks.length; c++) h.update(chunks[c]);
-                acc = (acc ^ (h.digestInt() | 0)) | 0;
-              }
-              return acc;
-            };
+        const fn = (n) => {
+          let acc = 0;
+          for (let i = 0; i < n; i++) {
+            h.reset();
+            for (let c = 0; c < chunks.length; c++) h.update(chunks[c]);
+            acc = (acc ^ (isBuf ? h.digestBuffer()[0] : (h.digestInt() | 0))) | 0;
+          }
+          return acc;
+        };
         entries.push({
           suite: 'streaming',
           scenario: `stream_32mb_${lbl}`,
           competitor: comp.id,
           algorithm: algo,
-          contract,
+          contract: isBuf ? 'stream_buffer' : 'stream_int',
           emulated: false,
           label: `${comp.id}.${ALGO_DISPLAY[algo]} (32MB @ ${lbl} x ${chunks.length})`,
           bytes: SLAB_BYTES,
@@ -1193,10 +1078,9 @@ function runSuite3Workloads(competitors, corpus) {
   const results = [];
 
   function runCorpusWorkload(scenario, title, ring, avgBytes, mode) {
-    // mode: 'buf' -> hashBuffer + hashInt; 'str' -> hashStringBuffer + hashStringInt
     const bufEntries = [];
     const intEntries = [];
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api) continue;
@@ -1236,54 +1120,23 @@ function runSuite3Workloads(competitors, corpus) {
     results.push(...runInterleavedGroup(`${title} — Integer output:`, intEntries));
   }
 
-  // 3a. Mixed cache / routing keys (1,024 distinct mixed-length keys, mean ~52 B)
-  runCorpusWorkload(
-    'mixed_keys_buf',
-    `Mixed Keys Buffer (1024 distinct, avg ${corpus.mixedKeyAvgBytes.toFixed(1)} B)`,
-    corpus.mixedKeyBuffers,
-    corpus.mixedKeyAvgBytes,
-    'buf'
-  );
-  runCorpusWorkload(
-    'mixed_keys_str',
-    `Mixed Keys String (1024 distinct, avg ${corpus.mixedKeyAvgBytes.toFixed(1)} B)`,
-    corpus.mixedKeyStrings,
-    corpus.mixedKeyAvgBytes,
-    'str'
-  );
+  // 3a. Mixed cache / routing keys (1,024 distinct mixed-length keys, mean ~46 B)
+  runCorpusWorkload('mixed_keys_buf', `Mixed Keys Buffer (1024 distinct, avg ${corpus.mixedKeyAvgBytes.toFixed(1)} B)`, corpus.mixedKeyBuffers, corpus.mixedKeyAvgBytes, 'buf');
+  runCorpusWorkload('mixed_keys_str', `Mixed Keys String (1024 distinct, avg ${corpus.mixedKeyAvgBytes.toFixed(1)} B)`, corpus.mixedKeyStrings, corpus.mixedKeyAvgBytes, 'str');
 
   // 3b. Structured JSON records (128 distinct payloads, mean ~1.1 KB)
-  runCorpusWorkload(
-    'json_records_buf',
-    `Structured JSON Buffer (128 distinct, avg ${corpus.jsonAvgBytes.toFixed(0)} B)`,
-    corpus.jsonBuffers,
-    corpus.jsonAvgBytes,
-    'buf'
-  );
-  runCorpusWorkload(
-    'json_records_str',
-    `Structured JSON String (128 distinct, avg ${corpus.jsonAvgBytes.toFixed(0)} B)`,
-    corpus.jsonStrings,
-    corpus.jsonAvgBytes,
-    'str'
-  );
+  runCorpusWorkload('json_records_buf', `Structured JSON Buffer (128 distinct, avg ${corpus.jsonAvgBytes.toFixed(0)} B)`, corpus.jsonBuffers, corpus.jsonAvgBytes, 'buf');
+  runCorpusWorkload('json_records_str', `Structured JSON String (128 distinct, avg ${corpus.jsonAvgBytes.toFixed(0)} B)`, corpus.jsonStrings, corpus.jsonAvgBytes, 'str');
 
   // 3c. Multilingual UTF-8 text (64 distinct ~1 KB strings)
-  runCorpusWorkload(
-    'utf8_multilingual_str',
-    `Multilingual UTF-8 String (64 distinct, avg ${corpus.utf8MultiAvgBytes.toFixed(0)} B)`,
-    corpus.utf8MultiStrings,
-    corpus.utf8MultiAvgBytes,
-    'str'
-  );
+  runCorpusWorkload('utf8_multilingual_str', `Multilingual UTF-8 String (64 distinct, avg ${corpus.utf8MultiAvgBytes.toFixed(0)} B)`, corpus.utf8MultiStrings, corpus.utf8MultiAvgBytes, 'str');
 
   // 3d. Dynamic ConsString template interpolation
   {
-    const sampleCons = `req:1024:user:512:tenant:32`;
-    const avgBytes = Buffer.byteLength(sampleCons, 'utf8');
+    const avgBytes = Buffer.byteLength('req:1024:user:512:tenant:32', 'utf8');
     const bufEntries = [];
     const intEntries = [];
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api) continue;
@@ -1299,18 +1152,11 @@ function runSuite3Workloads(competitors, corpus) {
             label: `${comp.id}.${ALGO_DISPLAY[algo]}.hash(ConsString)${api.hashStringBuffer.emulated ? ' [emul]' : ''}`,
             bytes: avgBytes,
             extra: { workload: 'cons_string', input_kind: 'str' },
-            fn: (n) => {
-              let acc = 0;
-              for (let i = 0; i < n; i++) {
-                acc = (acc ^ fn(`req:${i}:user:${i & 1023}:tenant:${(i >>> 4) & 63}`)[0]) | 0;
-              }
-              return acc;
-            }
+            fn: makeIndexedLoop((i) => fn(`req:${i}:user:${i & 1023}:tenant:${(i >>> 4) & 63}`), 'buffer')
           });
         }
         if (api.hashStringInt) {
           const fn = api.hashStringInt.fn;
-          const sk = intSinkKind(api.intKind);
           intEntries.push({
             suite: 'workloads',
             scenario: 'cons_string_int_out',
@@ -1321,21 +1167,7 @@ function runSuite3Workloads(competitors, corpus) {
             label: `${comp.id}.${ALGO_DISPLAY[algo]}.hashInt(ConsString)`,
             bytes: avgBytes,
             extra: { workload: 'cons_string', input_kind: 'str', int_kind: api.intKind },
-            fn: sk === 'u32'
-              ? (n) => {
-                  let acc = 0;
-                  for (let i = 0; i < n; i++) {
-                    acc = (acc ^ fn(`req:${i}:user:${i & 1023}:tenant:${(i >>> 4) & 63}`)) | 0;
-                  }
-                  return acc;
-                }
-              : (n) => {
-                  let acc = 0;
-                  for (let i = 0; i < n; i++) {
-                    if (fn(`req:${i}:user:${i & 1023}:tenant:${(i >>> 4) & 63}`) === 0n) acc = (acc + 1) | 0;
-                  }
-                  return acc;
-                }
+            fn: makeIndexedLoop((i) => fn(`req:${i}:user:${i & 1023}:tenant:${(i >>> 4) & 63}`), intSinkKind(api.intKind))
           });
         }
       }
@@ -1350,37 +1182,25 @@ function runSuite3Workloads(competitors, corpus) {
     ['utf8_doc_128k_str', 'UTF-8 Document 128 KB (8 distinct)', corpus.doc128kStrings, 131072]
   ]) {
     const entries = [];
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api) continue;
-        if (api.hashStringBuffer) {
-          entries.push({
-            suite: 'workloads',
-            scenario,
-            competitor: comp.id,
-            algorithm: algo,
-            contract: 'buffer',
-            emulated: api.hashStringBuffer.emulated,
-            label: `${comp.id}.${ALGO_DISPLAY[algo]}.hash(${scenario})${api.hashStringBuffer.emulated ? ' [emul]' : ''}`,
-            bytes,
-            extra: { workload: scenario, input_kind: 'str' },
-            fn: makeRingLoop(ring, api.hashStringBuffer.fn, 'buffer')
-          });
-        } else if (api.hashStringInt) {
-          entries.push({
-            suite: 'workloads',
-            scenario,
-            competitor: comp.id,
-            algorithm: algo,
-            contract: 'int',
-            emulated: api.hashStringInt.emulated,
-            label: `${comp.id}.${ALGO_DISPLAY[algo]}.hashInt(${scenario})`,
-            bytes,
-            extra: { workload: scenario, input_kind: 'str', int_kind: api.intKind },
-            fn: makeRingLoop(ring, api.hashStringInt.fn, intSinkKind(api.intKind))
-          });
-        }
+        const cap = api.hashStringBuffer || api.hashStringInt;
+        if (!cap) continue;
+        const isBuf = Boolean(api.hashStringBuffer);
+        entries.push({
+          suite: 'workloads',
+          scenario,
+          competitor: comp.id,
+          algorithm: algo,
+          contract: isBuf ? 'buffer' : 'int',
+          emulated: cap.emulated,
+          label: `${comp.id}.${ALGO_DISPLAY[algo]}.${isBuf ? 'hash' : 'hashInt'}(${scenario})${isBuf && cap.emulated ? ' [emul]' : ''}`,
+          bytes,
+          extra: isBuf ? { workload: scenario, input_kind: 'str' } : { workload: scenario, input_kind: 'str', int_kind: api.intKind },
+          fn: makeRingLoop(ring, cap.fn, isBuf ? 'buffer' : intSinkKind(api.intKind))
+        });
       }
     }
     results.push(...runInterleavedGroup(`${title}:`, entries));
@@ -1425,25 +1245,22 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
       viewRings.SharedArrayBuffer[i] = sab;
     }
 
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api || !api.hashInt || !api.supportedViews) continue;
-        const entries = [];
-        for (const viewName of api.supportedViews) {
-          entries.push({
-            suite: 'binary_views',
-            scenario: `views_${lbl}`,
-            competitor: comp.id,
-            algorithm: algo,
-            contract: 'int',
-            emulated: api.hashInt.emulated,
-            label: `${comp.id}.${ALGO_DISPLAY[algo]}.hashInt(${viewName} ${lbl})`,
-            bytes: size,
-            extra: { size_bytes: size, view_type: viewName, int_kind: api.intKind },
-            fn: makeRingLoop(viewRings[viewName], api.hashInt.fn, intSinkKind(api.intKind))
-          });
-        }
+        const entries = api.supportedViews.map((viewName) => ({
+          suite: 'binary_views',
+          scenario: `views_${lbl}`,
+          competitor: comp.id,
+          algorithm: algo,
+          contract: 'int',
+          emulated: api.hashInt.emulated,
+          label: `${comp.id}.${ALGO_DISPLAY[algo]}.hashInt(${viewName} ${lbl})`,
+          bytes: size,
+          extra: { size_bytes: size, view_type: viewName, int_kind: api.intKind },
+          fn: makeRingLoop(viewRings[viewName], api.hashInt.fn, intSinkKind(api.intKind))
+        }));
         results.push(...runInterleavedGroup(`Binary views ${comp.id}.${ALGO_DISPLAY[algo]} (${lbl}):`, entries));
       }
     }
@@ -1452,8 +1269,7 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
   // 4b. Seeded & secret facades (current + any competitor supporting withSeed/withSecret)
   const ring64 = corpus.oneshotRings.get(64);
   const ring64k = corpus.oneshotRings.get(65536);
-  const secret192 = Buffer.alloc(192);
-  createPrng(0x5ec5e7).fillBuffer(secret192);
+  const secret192 = createPrng(0x5ec5e7).fillBuffer(Buffer.alloc(192));
 
   for (const [lbl, size, ring] of [['64B', 64, ring64], ['64KB', 65536, ring64k]]) {
     const entries = [];
@@ -1463,75 +1279,39 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
         const api = comp.algorithms[algo];
         if (!api || !api.withSeed) continue;
         const sk = intSinkKind(api.intKind);
-        const boundSeed = api.withSeed(seedVal);
-        entries.push({
-          suite: 'lifecycle',
-          scenario: `withSeed_${lbl}`,
-          competitor: comp.id,
-          algorithm: algo,
-          contract: 'int',
-          emulated: false,
-          label: `${comp.id}.${ALGO_DISPLAY[algo]}.withSeed.hashInt(${lbl})`,
-          bytes: size,
-          extra: { size_bytes: size, op: 'withSeed_reused' },
-          fn: makeRingLoop(ring, (b) => boundSeed.hashInt(b), sk)
-        });
-        if (size === 64) {
-          const mask = ring.length - 1;
+        const pushFacade = (scenario, op, label, fn) => {
           entries.push({
             suite: 'lifecycle',
-            scenario: `fresh_withSeed_${lbl}`,
+            scenario,
             competitor: comp.id,
             algorithm: algo,
             contract: 'int',
             emulated: false,
-            label: `${comp.id}.fresh ${ALGO_DISPLAY[algo]}.withSeed.hashInt(${lbl})`,
+            label,
             bytes: size,
-            extra: { size_bytes: size, op: 'withSeed_fresh' },
-            fn: sk === 'u32'
-              ? (n) => {
-                  let acc = 0;
-                  for (let i = 0; i < n; i++) acc = (acc ^ api.withSeed(i & 0xffff).hashInt(ring[i & mask])) | 0;
-                  return acc;
-                }
-              : (n) => {
-                  let acc = 0;
-                  for (let i = 0; i < n; i++) {
-                    if (api.withSeed(i).hashInt(ring[i & mask]) === 0n) acc = (acc + 1) | 0;
-                  }
-                  return acc;
-                }
+            extra: { size_bytes: size, op },
+            fn
           });
+        };
+
+        const boundSeed = api.withSeed(seedVal);
+        pushFacade(`withSeed_${lbl}`, 'withSeed_reused', `${comp.id}.${ALGO_DISPLAY[algo]}.withSeed.hashInt(${lbl})`,
+          makeRingLoop(ring, (b) => boundSeed.hashInt(b), sk));
+
+        if (size === 64) {
+          const mask = ring.length - 1;
+          pushFacade(`fresh_withSeed_${lbl}`, 'withSeed_fresh', `${comp.id}.fresh ${ALGO_DISPLAY[algo]}.withSeed.hashInt(${lbl})`,
+            makeIndexedLoop((i) => api.withSeed(sk === 'u32' ? (i & 0xffff) : i).hashInt(ring[i & mask]), sk));
         }
         if (api.withSecret) {
           const boundSec = api.withSecret(secret192);
-          entries.push({
-            suite: 'lifecycle',
-            scenario: `withSecret_${lbl}`,
-            competitor: comp.id,
-            algorithm: algo,
-            contract: 'int',
-            emulated: false,
-            label: `${comp.id}.${ALGO_DISPLAY[algo]}.withSecret.hashInt(${lbl})`,
-            bytes: size,
-            extra: { size_bytes: size, op: 'withSecret' },
-            fn: makeRingLoop(ring, (b) => boundSec.hashInt(b), sk)
-          });
+          pushFacade(`withSecret_${lbl}`, 'withSecret', `${comp.id}.${ALGO_DISPLAY[algo]}.withSecret.hashInt(${lbl})`,
+            makeRingLoop(ring, (b) => boundSec.hashInt(b), sk));
         }
         if (api.withSecretAndSeed) {
           const boundSecSeed = api.withSecretAndSeed(secret192, 42n);
-          entries.push({
-            suite: 'lifecycle',
-            scenario: `withSecretAndSeed_${lbl}`,
-            competitor: comp.id,
-            algorithm: algo,
-            contract: 'int',
-            emulated: false,
-            label: `${comp.id}.${ALGO_DISPLAY[algo]}.withSecretAndSeed.hashInt(${lbl})`,
-            bytes: size,
-            extra: { size_bytes: size, op: 'withSecretAndSeed' },
-            fn: makeRingLoop(ring, (b) => boundSecSeed.hashInt(b), sk)
-          });
+          pushFacade(`withSecretAndSeed_${lbl}`, 'withSecretAndSeed', `${comp.id}.${ALGO_DISPLAY[algo]}.withSecretAndSeed.hashInt(${lbl})`,
+            makeRingLoop(ring, (b) => boundSecSeed.hashInt(b), sk));
         }
       }
     }
@@ -1563,15 +1343,11 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
         label: `${comp.id}.new ${ALGO_DISPLAY[algo]}(seed).update(64B).digest()`,
         bytes: 64,
         extra: { size_bytes: 64, op: 'stream_new_digest' },
-        fn: (n) => {
-          let acc = 0;
-          for (let i = 0; i < n; i++) {
-            const h = api.createStreaming(seedBuf);
-            h.update(ring64[i & mask64]);
-            acc = (acc ^ h.digestBuffer()[0]) | 0;
-          }
-          return acc;
-        }
+        fn: makeIndexedLoop((i) => {
+          const h = api.createStreaming(seedBuf);
+          h.update(ring64[i & mask64]);
+          return h.digestBuffer();
+        }, 'buffer')
       });
 
       const reused = api.createStreaming(seedBuf);
@@ -1585,19 +1361,14 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
         label: `${comp.id}.${ALGO_DISPLAY[algo]}.reset().update(64B).digest()`,
         bytes: 64,
         extra: { size_bytes: 64, op: 'stream_reset_digest' },
-        fn: (n) => {
-          let acc = 0;
-          for (let i = 0; i < n; i++) {
-            reused.reset();
-            reused.update(ring64[i & mask64]);
-            acc = (acc ^ reused.digestBuffer()[0]) | 0;
-          }
-          return acc;
-        }
+        fn: makeIndexedLoop((i) => {
+          reused.reset();
+          reused.update(ring64[i & mask64]);
+          return reused.digestBuffer();
+        }, 'buffer')
       });
 
       if (typeof reused.digestInt === 'function') {
-        const sk = intSinkKind(api.intKind);
         extraEntries.push({
           suite: 'lifecycle',
           scenario: `stream_reset_int_${algo}`,
@@ -1608,25 +1379,11 @@ function runSuite4ViewsAndLifecycle(competitors, corpus) {
           label: `${comp.id}.${ALGO_DISPLAY[algo]}.reset().update(64B).digestInt()`,
           bytes: 64,
           extra: { size_bytes: 64, op: 'stream_reset_digestInt' },
-          fn: sk === 'u32'
-            ? (n) => {
-                let acc = 0;
-                for (let i = 0; i < n; i++) {
-                  reused.reset();
-                  reused.update(ring64[i & mask64]);
-                  acc = (acc ^ reused.digestInt()) | 0;
-                }
-                return acc;
-              }
-            : (n) => {
-                let acc = 0;
-                for (let i = 0; i < n; i++) {
-                  reused.reset();
-                  reused.update(ring64[i & mask64]);
-                  if (reused.digestInt() === 0n) acc = (acc + 1) | 0;
-                }
-                return acc;
-              }
+          fn: makeIndexedLoop((i) => {
+            reused.reset();
+            reused.update(ring64[i & mask64]);
+            return reused.digestInt();
+          }, intSinkKind(api.intKind))
         });
       }
 
@@ -1671,7 +1428,7 @@ async function runSuite5AsyncStreams(competitors, corpus) {
     const bufEntries = [];
     const intEntries = [];
 
-    for (const algo of [...ALGORITHMS, 'crc32']) {
+    for (const algo of ALL_ALGORITHMS) {
       for (const comp of competitors) {
         const api = comp.algorithms[algo];
         if (!api) continue;
@@ -1724,8 +1481,7 @@ function detectLibc() {
   }
   try {
     const header = process.report && process.report.getReport().header;
-    if (header && header.glibcVersionRuntime) return 'glibc';
-    return 'musl';
+    return header && header.glibcVersionRuntime ? 'glibc' : 'musl';
   } catch (_) {
     return 'glibc';
   }

@@ -131,7 +131,7 @@ export class XXHash64 implements XXHash<bigint, 8> {
 }
 
 export class XXHash3 implements XXHash<bigint, 8> {
-  constructor(seedOrSecret?: Seed64 | BinaryInput);
+  constructor(seedOrSecret?: Seed64);
   readonly byteLength: 8;
   update(data: HashInput): this;
   digest(): DigestBuffer;
@@ -147,14 +147,14 @@ export class XXHash3 implements XXHash<bigint, 8> {
   static hashStream(stream: StreamInput): Promise<DigestBuffer>;
   static hashStreamInt(stream: StreamInput): Promise<bigint>;
   static hashStreamHex(stream: StreamInput): Promise<string>;
-  static createHasher(seedOrSecret?: Seed64 | BinaryInput): XXHash3;
+  static createHasher(seedOrSecret?: Seed64): XXHash3;
   static withSeed(seed?: Seed64): BoundHashFunction<XXHash3, bigint, 8>;
   static withSecret(secret: BinaryInput): BoundHashFunction<XXHash3, bigint, 8>;
   static withSecretAndSeed(secret: BinaryInput, seed: Seed64): BoundHashFunction<XXHash3, bigint, 8>;
 }
 
 export class XXHash128 implements XXHash<bigint, 16> {
-  constructor(seedOrSecret?: Seed64 | BinaryInput);
+  constructor(seedOrSecret?: Seed64);
   readonly byteLength: 16;
   update(data: HashInput): this;
   digest(): DigestBuffer;
@@ -170,7 +170,7 @@ export class XXHash128 implements XXHash<bigint, 16> {
   static hashStream(stream: StreamInput): Promise<DigestBuffer>;
   static hashStreamInt(stream: StreamInput): Promise<bigint>;
   static hashStreamHex(stream: StreamInput): Promise<string>;
-  static createHasher(seedOrSecret?: Seed64 | BinaryInput): XXHash128;
+  static createHasher(seedOrSecret?: Seed64): XXHash128;
   static withSeed(seed?: Seed64): BoundHashFunction<XXHash128, bigint, 16>;
   static withSecret(secret: BinaryInput): BoundHashFunction<XXHash128, bigint, 16>;
   static withSecretAndSeed(secret: BinaryInput, seed: Seed64): BoundHashFunction<XXHash128, bigint, 16>;

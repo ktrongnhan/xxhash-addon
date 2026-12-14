@@ -1,0 +1,30 @@
+name: Verify prebuild on Node version
+description: Sets up a specific Node.js major version and verifies the prebuilt tarball with compilers blocked.
+
+inputs:
+  node-version:
+    description: Node.js major version to install and verify
+    required: true
+  tarball:
+    description: Path to prebuilt tarball
+    required: false
+    default: tarballs/xxhash-addon-prebuilt.tgz
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Verify prebuild on Node ${{ inputs.node-version }} (compilers blocked)
+      shell: bash
+      run: |
+        echo "Active Node: $(node -v)"
+        test "$(node -p 'process.versions.node.split(".")[0]')" = "${{ inputs.node-version }}"
+        node test/consumer/verify-install.js \
+          --tarball "${{ inputs.tarball }}" \
+          --pm npm \
+          --scenario prebuilt-default \
+          --block-compilers \
+          --run-full-suite

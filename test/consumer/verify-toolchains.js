@@ -4,15 +4,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { run, binPath, cleanNpmEnv, createRecorder } = require('./_helpers');
 
 const CONSUMER_DIR = __dirname;
 
 function parseArgs(argv) {
-  const opts = {
-    tarball: null,
-    only: null
-  };
+  const opts = { tarball: null, only: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--tarball') opts.tarball = path.resolve(argv[++i]);
@@ -25,45 +22,34 @@ function parseArgs(argv) {
   return opts;
 }
 
-function run(cmd, args, cwd, env) {
-  const isWin = process.platform === 'win32';
-  return spawnSync(cmd, args, {
-    cwd,
-    env,
-    encoding: 'utf8',
-    shell: isWin && (!path.isAbsolute(cmd) || /\.(cmd|bat)$/i.test(cmd)),
-    stdio: 'pipe'
-  });
-}
-
-function binPath(dir, name) {
-  const ext = process.platform === 'win32' ? '.cmd' : '';
-  return path.join(dir, 'node_modules', '.bin', name + ext);
-}
-
 function shouldRun(opts, name) {
   return !opts.only || opts.only.has(name);
+}
+
+function makeImportSmokeCode(tag, { typed = false, checkInt = false } = {}) {
+  const typeImport = typed ? ', type HashInput' : '';
+  const valDecl = typed ? `const input: HashInput = '${tag}';` : `const input = '${tag}';`;
+  const classicChecks = checkInt
+    ? "assert.equal(XXHash32.hashInt(''), 0x02cc5d05);\nassert.equal(XXHash64.hashInt(''), 0xef46db3751d8e999n);"
+    : "assert.equal(XXHash32.hashHex(''), '02cc5d05');\nassert.equal(XXHash64.hashHex(''), 'ef46db3751d8e999');";
+  return `import assert from 'node:assert/strict';
+import xxhashDefault from 'xxhash-addon';
+import { XXHash32, XXHash64, XXHash3, XXHash128${typeImport} } from 'xxhash-addon';
+import * as xxhashNS from 'xxhash-addon';
+
+${valDecl}
+assert.equal(XXHash3.hashHex(''), '2d06800538d394c2');
+assert.equal(xxhashDefault.XXHash3.hashHex(input), XXHash3.hashHex(input));
+assert.equal(xxhashNS.XXHash128.hashHex(input), XXHash128.hashHex(input));
+${classicChecks}
+`;
 }
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xxhash-toolchains-'));
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (/^npm_config_/i.test(key)) delete env[key];
-  }
-
-  const passes = [];
-  const failures = [];
-  function record(name, ok, detail = '') {
-    if (ok) {
-      passes.push(name);
-      console.log(`  PASS: ${name}`);
-    } else {
-      failures.push({ name, detail });
-      console.error(`  FAIL: ${name}\n${detail}`);
-    }
-  }
+  const env = cleanNpmEnv();
+  const { passes, failures, record } = createRecorder();
 
   try {
     // Shared base workspace with xxhash-addon installed once
@@ -117,21 +103,7 @@ function main() {
         const dir = path.join(ws, 'proj-native-ts');
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
-        fs.writeFileSync(
-          path.join(dir, 'app.mts'),
-          `import assert from 'node:assert/strict';
-import xxhashDefault from 'xxhash-addon';
-import { XXHash32, XXHash64, XXHash3, XXHash128, type HashInput } from 'xxhash-addon';
-import * as xxhashNS from 'xxhash-addon';
-
-const msg: HashInput = 'native node ts 🚀';
-assert.equal(XXHash3.hashHex(''), '2d06800538d394c2');
-assert.equal(xxhashDefault.XXHash3.hashHex(msg), XXHash3.hashHex(msg));
-assert.equal(xxhashNS.XXHash128.hashHex(msg), XXHash128.hashHex(msg));
-assert.equal(XXHash32.hashInt(''), 0x02cc5d05);
-assert.equal(XXHash64.hashInt(''), 0xef46db3751d8e999n);
-`
-        );
+        fs.writeFileSync(path.join(dir, 'app.mts'), makeImportSmokeCode('native node ts 🚀', { typed: true, checkInt: true }));
         const args = nodeMajor >= 24 ? [path.join(dir, 'app.mts')] : ['--experimental-strip-types', path.join(dir, 'app.mts')];
         const r = run(process.execPath, args, dir, env);
         record('node-native-ts', r.status === 0, `${r.stdout}\n${r.stderr}`);
@@ -142,18 +114,7 @@ assert.equal(XXHash64.hashInt(''), 0xef46db3751d8e999n);
     if (shouldRun(opts, 'tsx')) {
       const dir = path.join(ws, 'proj-tsx');
       fs.mkdirSync(dir, { recursive: true });
-      const tsCode = `import assert from 'node:assert/strict';
-import xxhashDefault from 'xxhash-addon';
-import { XXHash32, XXHash64, XXHash3, XXHash128, type HashInput } from 'xxhash-addon';
-import * as xxhashNS from 'xxhash-addon';
-
-const input: HashInput = 'tsx test 🚀';
-assert.equal(XXHash3.hashHex(''), '2d06800538d394c2');
-assert.equal(xxhashDefault.XXHash3.hashHex(input), XXHash3.hashHex(input));
-assert.equal(xxhashNS.XXHash128.hashHex(input), XXHash128.hashHex(input));
-assert.equal(XXHash32.hashHex(''), '02cc5d05');
-assert.equal(XXHash64.hashHex(''), 'ef46db3751d8e999');
-`;
+      const tsCode = makeImportSmokeCode('tsx test 🚀', { typed: true });
       fs.writeFileSync(path.join(dir, 'cjs.ts'), tsCode);
       fs.writeFileSync(path.join(dir, 'esm.mts'), tsCode);
       const tsx = binPath(ws, 'tsx');
@@ -166,20 +127,7 @@ assert.equal(XXHash64.hashHex(''), 'ef46db3751d8e999');
     if (shouldRun(opts, 'esbuild')) {
       const dir = path.join(ws, 'proj-esbuild');
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, 'entry.ts'),
-        `import assert from 'node:assert/strict';
-import xxhashDefault from 'xxhash-addon';
-import { XXHash32, XXHash64, XXHash3, XXHash128 } from 'xxhash-addon';
-import * as xxhashNS from 'xxhash-addon';
-
-assert.equal(XXHash3.hashHex(''), '2d06800538d394c2');
-assert.equal(xxhashDefault.XXHash3.hashHex('esbuild'), XXHash3.hashHex('esbuild'));
-assert.equal(xxhashNS.XXHash128.hashHex('esbuild'), XXHash128.hashHex('esbuild'));
-assert.equal(XXHash32.hashHex(''), '02cc5d05');
-assert.equal(XXHash64.hashHex(''), 'ef46db3751d8e999');
-`
-      );
+      fs.writeFileSync(path.join(dir, 'entry.ts'), makeImportSmokeCode('esbuild'));
       const esbuild = binPath(ws, 'esbuild');
       const bCjs = run(esbuild, [
         path.join(dir, 'entry.ts'),
@@ -204,20 +152,7 @@ assert.equal(XXHash64.hashHex(''), 'ef46db3751d8e999');
     if (shouldRun(opts, 'webpack')) {
       const dir = path.join(ws, 'proj-webpack');
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, 'entry.mjs'),
-        `import assert from 'node:assert/strict';
-import xxhashDefault from 'xxhash-addon';
-import { XXHash32, XXHash64, XXHash3, XXHash128 } from 'xxhash-addon';
-import * as xxhashNS from 'xxhash-addon';
-
-assert.equal(XXHash3.hashHex(''), '2d06800538d394c2');
-assert.equal(xxhashDefault.XXHash3.hashHex('webpack'), XXHash3.hashHex('webpack'));
-assert.equal(xxhashNS.XXHash128.hashHex('webpack'), XXHash128.hashHex('webpack'));
-assert.equal(XXHash32.hashHex(''), '02cc5d05');
-assert.equal(XXHash64.hashHex(''), 'ef46db3751d8e999');
-`
-      );
+      fs.writeFileSync(path.join(dir, 'entry.mjs'), makeImportSmokeCode('webpack'));
       fs.writeFileSync(
         path.join(dir, 'webpack.config.cjs'),
         `const path = require('node:path');

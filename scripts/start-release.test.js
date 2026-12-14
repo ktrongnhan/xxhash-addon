@@ -62,8 +62,10 @@ function retry(f) {
 const calls = f => fs.readFileSync(f.env.TEST_GH_LOG, 'utf8').trim().split('\n').map(JSON.parse);
 const head = f => git(f.dir, '--git-dir', f.remote, 'rev-parse', 'refs/heads/release/v2.1.1');
 
+const winSkip = process.platform === 'win32' ? 'start-release.sh requires POSIX bash and executable shims' : false;
+
 for (const failure of ['FAIL_CREATE', 'FAIL_MERGE']) {
-  test(`retries ${failure} from a fresh checkout without replacing the existing commit or PR`, t => {
+  test(`retries ${failure} from a fresh checkout without replacing the existing commit or PR`, { skip: winSkip }, t => {
     const f = fixture(t);
     assert.notEqual(run(f, { [failure]: '1', GIT_COMMITTER_DATE: '2026-11-27T00:00:01Z' }).status, 0);
     const commit = head(f);
@@ -78,7 +80,7 @@ for (const failure of ['FAIL_CREATE', 'FAIL_MERGE']) {
 }
 
 for (const file of ['CHANGELOG.md', 'verified-source.c']) {
-  test(`rejects an existing release branch with different ${file} without overwriting it`, t => {
+  test(`rejects an existing release branch with different ${file} without overwriting it`, { skip: winSkip }, t => {
     const f = fixture(t);
     assert.notEqual(run(f, { FAIL_CREATE: '1' }).status, 0);
     fs.appendFileSync(path.join(f.repo, file), 'Other changes\n');
