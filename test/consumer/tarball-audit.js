@@ -33,6 +33,7 @@ const FORBIDDEN_PATTERNS = [
   /^package\/src\//,
   /^package\/xxHash\/.*\.[ch]$/,
   /^package\/build\//,
+  /^package\/build-meta\//,
   /^package\/test\//,
   /^package\/scripts\//,
   /^package\/\.github\//,

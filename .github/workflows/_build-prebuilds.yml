@@ -8,6 +8,16 @@ on:
         required: false
         type: string
         default: ''
+      pack_tarballs:
+        description: 'Pack and audit release and test tarballs after building all 8 prebuilds'
+        required: false
+        type: boolean
+        default: true
+      run_oracle:
+        description: 'Run upstream xxHash C oracle & xxhsum CLI verification during prebuild jobs'
+        required: false
+        type: boolean
+        default: true
       fail_fast:
         description: 'Stop remaining build matrix jobs immediately on first failure'
         required: false
@@ -24,11 +34,13 @@ jobs:
         include:
           - runner: ubuntu-latest
             arch: x64
+            platform: linux-x64-glibc
             image: quay.io/pypa/manylinux_2_28_x86_64
           - runner: ubuntu-24.04-arm
             arch: arm64
+            platform: linux-arm64-glibc
             image: quay.io/pypa/manylinux_2_28_aarch64
-    name: Prebuild linux-${{ matrix.arch }} glibc (manylinux_2_28)
+    name: Prebuild ${{ matrix.platform }} (manylinux_2_28)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,12 +51,16 @@ jobs:
         with:
           name: ${{ inputs.metadata_artifact }}
 
-      - name: Build, audit, oracle-verify, and test in manylinux_2_28 (Clang + LLD)
+      - name: Build, audit, verify, and test in manylinux_2_28 (Clang + LLD)
         id: build
+        env:
+          RUN_ORACLE: ${{ inputs.run_oracle }}
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+          docker run --rm -e RUN_ORACLE -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
             dnf install -y clang lld
-            clang --version
+            mkdir -p build-meta "prebuilds/linux-${{ matrix.arch }}"
+            clang --version | head -1 > "build-meta/compiler-${{ matrix.platform }}.txt"
+            cat "build-meta/compiler-${{ matrix.platform }}.txt"
             NODE_VER="v24.13.1"
             TARBALL="node-${NODE_VER}-linux-${{ matrix.arch }}.tar.xz"
             curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${TARBALL}"
@@ -52,17 +68,18 @@ jobs:
             grep " ${TARBALL}$" SHASUMS256.txt | sha256sum -c -
             tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
             rm -f "${TARBALL}" SHASUMS256.txt
-            npm ci --ignore-scripts
+            npm ci
             CC=clang CXX=clang USE_LLD=1 npm run ci:build
             node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
-            mkdir -p "prebuilds/linux-${{ matrix.arch }}"
             cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
             strip "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
             ls -lh "prebuilds/linux-${{ matrix.arch }}/"
 
             STATUS=0
-            echo "=== Upstream xxHash C oracle & xxhsum CLI ==="
-            ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+            if [ "$RUN_ORACLE" = "true" ]; then
+              echo "=== Upstream xxHash C oracle & xxhsum CLI ==="
+              ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+            fi
             echo "=== Unit test suite ==="
             npm test || STATUS=1
             exit $STATUS
@@ -72,8 +89,10 @@ jobs:
         if: ${{ !cancelled() && hashFiles('prebuilds/**/*.node') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-linux-${{ matrix.arch }}-glibc
-          path: prebuilds/
+          name: prebuild-${{ matrix.platform }}
+          path: |
+            prebuilds/
+            build-meta/compiler-${{ matrix.platform }}.txt
           retention-days: 7
 
   # ─── Linux musl prebuilds (Alpine, Clang + LLD) ────────────────────
@@ -85,9 +104,11 @@ jobs:
         include:
           - runner: ubuntu-latest
             arch: x64
+            platform: linux-x64-musl
           - runner: ubuntu-24.04-arm
             arch: arm64
-    name: Prebuild linux-${{ matrix.arch }} musl (Alpine)
+            platform: linux-arm64-musl
+    name: Prebuild ${{ matrix.platform }} (Alpine)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,23 +119,28 @@ jobs:
         with:
           name: ${{ inputs.metadata_artifact }}
 
-      - name: Build, audit, oracle-verify, and test in Alpine (Clang + LLD)
+      - name: Build, audit, verify, and test in Alpine (Clang + LLD)
         id: build
+        env:
+          RUN_ORACLE: ${{ inputs.run_oracle }}
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
+          docker run --rm -e RUN_ORACLE -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
             apk add --no-cache python3 make clang lld musl-dev gcc binutils
-            clang --version
-            npm ci --ignore-scripts
+            mkdir -p build-meta prebuilds/linux-${{ matrix.arch }}
+            clang --version | head -1 > build-meta/compiler-${{ matrix.platform }}.txt
+            cat build-meta/compiler-${{ matrix.platform }}.txt
+            npm ci
             CC=clang CXX=clang USE_LLD=1 npm run ci:build
             node scripts/audit-binary.js build/Release/addon.node --musl
-            mkdir -p prebuilds/linux-${{ matrix.arch }}
             cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
             strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
             ls -lh prebuilds/linux-${{ matrix.arch }}/
 
             STATUS=0
-            echo '=== Upstream xxHash C oracle & xxhsum CLI ==='
-            ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+            if [ \"\$RUN_ORACLE\" = 'true' ]; then
+              echo '=== Upstream xxHash C oracle & xxhsum CLI ==='
+              ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+            fi
             echo '=== Unit test suite ==='
             npm test || STATUS=1
             exit \$STATUS
@@ -124,8 +150,10 @@ jobs:
         if: ${{ !cancelled() && hashFiles('prebuilds/**/*.node') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-linux-${{ matrix.arch }}-musl
-          path: prebuilds/
+          name: prebuild-${{ matrix.platform }}
+          path: |
+            prebuilds/
+            build-meta/compiler-${{ matrix.platform }}.txt
           retention-days: 7
 
   # ─── macOS & Windows (ClangCL) prebuilds ───────────────────────────
@@ -136,26 +164,30 @@ jobs:
       matrix:
         include:
           - runner: macos-latest
-            platform: darwin
+            os: darwin
             arch: arm64
+            platform: darwin-arm64
             macos_target: '11.0'
             use_clang_cl: ''
           - runner: macos-15-intel
-            platform: darwin
+            os: darwin
             arch: x64
+            platform: darwin-x64
             macos_target: '10.15'
             use_clang_cl: ''
           - runner: windows-latest
-            platform: win32
+            os: win32
             arch: x64
+            platform: win32-x64
             macos_target: ''
             use_clang_cl: '1'
           - runner: windows-11-arm
-            platform: win32
+            os: win32
             arch: arm64
+            platform: win32-arm64
             macos_target: ''
             use_clang_cl: '1'
-    name: Prebuild ${{ matrix.platform }}-${{ matrix.arch }}
+    name: Prebuild ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -171,13 +203,13 @@ jobs:
           node-version: 24
 
       - name: Setup MSVC developer environment (Windows)
-        if: matrix.platform == 'win32'
+        if: matrix.os == 'win32'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.arch }}
 
       - name: Ensure ClangCL toolset (Windows)
-        if: matrix.platform == 'win32'
+        if: matrix.os == 'win32'
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -189,57 +221,85 @@ jobs:
             & $installer modify --installPath "$vsPath" --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset --quiet --norestart --wait
           }
 
+      - name: Record Clang version (macOS)
+        if: matrix.os == 'darwin'
+        run: |
+          mkdir -p build-meta
+          clang --version | head -1 > "build-meta/compiler-${{ matrix.platform }}.txt"
+          cat "build-meta/compiler-${{ matrix.platform }}.txt"
+
+      - name: Record ClangCL version (Windows)
+        if: matrix.os == 'win32'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build-meta | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          $archSub = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'ARM64' } else { 'x64' }
+          $clangPath = Join-Path $vsPath "VC\Tools\Llvm\$archSub\bin\clang-cl.exe"
+          if (-not (Test-Path $clangPath)) {
+            $clangPath = Join-Path $vsPath "VC\Tools\Llvm\x64\bin\clang-cl.exe"
+          }
+          if (-not (Test-Path $clangPath)) {
+            $clangPath = Join-Path $vsPath "VC\Tools\Llvm\bin\clang-cl.exe"
+          }
+          $ver = if (Test-Path $clangPath) { (& $clangPath --version | Select-Object -First 1) } else { "ClangCL" }
+          "ClangCL $ver" | Out-File -FilePath "build-meta/compiler-${{ matrix.platform }}.txt" -Encoding ascii -NoNewline
+          Get-Content "build-meta/compiler-${{ matrix.platform }}.txt"
+
       - name: Build addon
         id: build
-        run: npm ci --ignore-scripts && npm run ci:build
+        run: npm ci && npm run ci:build
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
           USE_CLANG_CL: ${{ matrix.use_clang_cl }}
 
       - name: Verify ClangCL toolset (Windows)
-        if: matrix.platform == 'win32'
+        if: matrix.os == 'win32'
         shell: bash
         run: grep -q '<PlatformToolset>ClangCL</PlatformToolset>' build/addon.vcxproj
 
       - name: Audit binary (macOS)
-        if: matrix.platform == 'darwin'
+        if: matrix.os == 'darwin'
         run: node scripts/audit-binary.js build/Release/addon.node --max-minos "${{ matrix.macos_target }}"
 
       - name: Audit binary (Windows)
-        if: matrix.platform == 'win32'
+        if: matrix.os == 'win32'
         run: node scripts/audit-binary.js build/Release/addon.node
 
       - name: Prepare prebuild
         shell: bash
         run: |
-          DIR="prebuilds/${{ matrix.platform }}-${{ matrix.arch }}"
+          DIR="prebuilds/${{ matrix.os }}-${{ matrix.arch }}"
           mkdir -p "$DIR"
           cp build/Release/addon.node "${DIR}/addon.napi.node"
           ls -lh "${DIR}/"
 
       - name: Strip binary (macOS)
-        if: matrix.platform == 'darwin'
-        run: strip -x "prebuilds/${{ matrix.platform }}-${{ matrix.arch }}/addon.napi.node"
+        if: matrix.os == 'darwin'
+        run: strip -x "prebuilds/${{ matrix.os }}-${{ matrix.arch }}/addon.napi.node"
 
       - name: Upload prebuild
         uses: actions/upload-artifact@v4
         with:
-          name: prebuild-${{ matrix.platform }}-${{ matrix.arch }}
-          path: prebuilds/
+          name: prebuild-${{ matrix.platform }}
+          path: |
+            prebuilds/
+            build-meta/compiler-${{ matrix.platform }}.txt
           retention-days: 7
 
       - name: Verify against upstream xxHash C oracle & xxhsum CLI
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.run_oracle && steps.build.outcome == 'success' }}
         run: node test/oracle/verify-oracle.js
 
       - name: Run unit tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm test
 
-  # ─── Assemble & audit release-identical, source-only, and corrupt tarballs ───
+  # ─── Assemble & audit release-identical, unsupported-platform, and corrupt tarballs ───
   pack-tarballs:
     needs: [prebuild-linux-glibc, prebuild-linux-musl, prebuild-darwin-win32]
-    if: ${{ !cancelled() && (inputs.fail_fast == false || (needs.prebuild-linux-glibc.result == 'success' && needs.prebuild-linux-musl.result == 'success' && needs.prebuild-darwin-win32.result == 'success')) }}
+    if: ${{ inputs.pack_tarballs && !cancelled() && (inputs.fail_fast == false || (needs.prebuild-linux-glibc.result == 'success' && needs.prebuild-linux-musl.result == 'success' && needs.prebuild-darwin-win32.result == 'success')) }}
     runs-on: ubuntu-latest
     name: Assemble & audit tarballs
     steps:
@@ -259,7 +319,6 @@ jobs:
       - name: Download all 8 prebuilds
         uses: actions/download-artifact@v4
         with:
-          path: prebuilds
           pattern: prebuild-*
           merge-multiple: true
 
