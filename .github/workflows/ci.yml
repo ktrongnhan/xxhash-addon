@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   # ─── 1. Build all 8 Clang release prebuilds, oracle-verify, audit & pack tarballs ───
   build-prebuilds:
@@ -19,7 +23,7 @@ jobs:
   # ─── 2. Exhaustive verification of the exact packed release tarball ───
   verify-tarball:
     needs: [build-prebuilds]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build-prebuilds.outputs.packed == 'true' }}
     uses: ./.github/workflows/_verify-tarball.yml
     with:
       fail_fast: false
@@ -138,10 +142,5 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run audit:binary && npm test
 
-      - name: Run all script tests (POSIX)
-        if: matrix.os != 'windows-latest'
-        run: node --test scripts/*.test.js
-
-      - name: Run cross-platform script tests (Windows)
-        if: matrix.os == 'windows-latest'
-        run: node --test scripts/audit-binary.test.js scripts/benchmark.test.js scripts/prepare-release.test.js
+      - name: Run script tests
+        run: npm run test:scripts

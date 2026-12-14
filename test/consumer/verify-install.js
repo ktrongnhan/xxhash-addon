@@ -262,7 +262,7 @@ function getInstallSpec(workDir, tarballPath) {
   return `./${path.basename(localTgz)}`;
 }
 
-function setupYarnModern(workDir, pmBin, linker, ignoreScripts) {
+function setupYarnModern(workDir, linker, ignoreScripts) {
   // Prevent Yarn Berry from walking up to any ancestor git/package directory
   fs.writeFileSync(path.join(workDir, 'yarn.lock'), '');
   const yamlLines = [
@@ -279,88 +279,58 @@ function setupYarnModern(workDir, pmBin, linker, ignoreScripts) {
   fs.writeFileSync(path.join(workDir, '.yarnrc.yml'), yamlLines.join('\n') + '\n');
 }
 
-async function verifyBuildArtifactPresence(workDir, pm, pmBin, env, expectCompiled) {
-  let res;
-  if (pm === 'deno') {
-    const denoCheck = [
-      "import fs from 'node:fs';",
-      "import path from 'node:path';",
-      "import { createRequire } from 'node:module';",
-      "const req = createRequire(import.meta.url);",
-      "const pkgDir = path.dirname(req.resolve('xxhash-addon/package.json'));",
-      "const built = fs.existsSync(path.join(pkgDir, 'build', 'Release', 'addon.node'));",
-      "console.log(JSON.stringify({ pkgDir, built }));"
-    ].join('\n');
-    fs.writeFileSync(path.join(workDir, '_check_artifact.mjs'), denoCheck);
-    res = await runCmd(pmBin, ['run', '--allow-read', '--allow-env', '_check_artifact.mjs'], { cwd: workDir, env });
-  } else {
-    const cjsCheck = [
-      "const fs = require('node:fs');",
-      "const path = require('node:path');",
-      "const pkgDir = path.dirname(require.resolve('xxhash-addon/package.json'));",
-      "const built = fs.existsSync(path.join(pkgDir, 'build', 'Release', 'addon.node'));",
-      "console.log(JSON.stringify({ pkgDir, built }));"
-    ].join('\n');
-    fs.writeFileSync(path.join(workDir, '_check_artifact.cjs'), cjsCheck);
-    if (pm === 'yarn-pnp') {
-      res = await runCmd(pmBin, ['node', '_check_artifact.cjs'], { cwd: workDir, env });
-    } else if (pm === 'bun') {
-      res = await runCmd(pmBin, ['run', '_check_artifact.cjs'], { cwd: workDir, env });
-    } else {
-      res = await runCmd(process.execPath, ['_check_artifact.cjs'], { cwd: workDir, env });
-    }
-  }
+function runInConsumer(workDir, pm, pmBin, env, scriptFile, { denoFlags = ['--allow-read', '--allow-ffi', '--allow-env'] } = {}) {
+  if (pm === 'yarn-pnp') return runCmd(pmBin, ['node', scriptFile], { cwd: workDir, env });
+  if (pm === 'bun') return runCmd(pmBin, ['run', scriptFile], { cwd: workDir, env });
+  if (pm === 'deno') return runCmd(pmBin, ['run', ...denoFlags, scriptFile], { cwd: workDir, env });
+  return runCmd(process.execPath, [scriptFile], { cwd: workDir, env });
+}
 
+async function verifyNoBuildArtifact(workDir, pm, pmBin, env) {
+  const isDeno = pm === 'deno';
+  const scriptFile = isDeno ? '_check_artifact.mjs' : '_check_artifact.cjs';
+  const script = isDeno
+    ? [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import { createRequire } from 'node:module';",
+        "const req = createRequire(import.meta.url);",
+        "const pkgDir = path.dirname(req.resolve('xxhash-addon/package.json'));",
+        "const built = fs.existsSync(path.join(pkgDir, 'build', 'Release', 'addon.node'));",
+        "console.log(JSON.stringify({ pkgDir, built }));"
+      ].join('\n')
+    : [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const pkgDir = path.dirname(require.resolve('xxhash-addon/package.json'));",
+        "const built = fs.existsSync(path.join(pkgDir, 'build', 'Release', 'addon.node'));",
+        "console.log(JSON.stringify({ pkgDir, built }));"
+      ].join('\n');
+  fs.writeFileSync(path.join(workDir, scriptFile), script);
+
+  const res = await runInConsumer(workDir, pm, pmBin, env, scriptFile, {
+    denoFlags: ['--allow-read', '--allow-env']
+  });
   const lastJsonLine = res.stdout.trim().split(/\r?\n/).reverse().find((l) => l.startsWith('{'));
   assert.ok(lastJsonLine, `Could not parse artifact check JSON from output:\n${res.stdout}`);
   const info = JSON.parse(lastJsonLine);
-  if (expectCompiled) {
-    assert.equal(
-      info.built,
-      true,
-      `Expected source compilation to produce build/Release/addon.node in ${info.pkgDir}, but it was NOT created`
-    );
-  } else {
-    assert.equal(
-      info.built,
-      false,
-      `Expected prebuilt binary to be used WITHOUT compiling build/Release/addon.node in ${info.pkgDir}, but a build occurred`
-    );
-  }
+  assert.equal(
+    info.built,
+    false,
+    `Expected prebuilt binary to be used WITHOUT compiling build/Release/addon.node in ${info.pkgDir}, but a build occurred`
+  );
 }
 
 async function runConsumerChecks(workDir, pm, pmBin, env, runFullSuite) {
   fs.copyFileSync(path.join(CONSUMER_DIR, 'check-imports-cjs.cjs'), path.join(workDir, 'check-imports-cjs.cjs'));
   fs.copyFileSync(path.join(CONSUMER_DIR, 'check-imports-esm.mjs'), path.join(workDir, 'check-imports-esm.mjs'));
 
-  if (runFullSuite) {
-    fs.copyFileSync(path.join(REPO_ROOT, 'xxhash-addon.test.js'), path.join(workDir, 'xxhash-addon.test.cjs'));
-  }
+  await runInConsumer(workDir, pm, pmBin, env, 'check-imports-cjs.cjs');
+  await runInConsumer(workDir, pm, pmBin, env, 'check-imports-esm.mjs');
 
-  if (pm === 'yarn-pnp') {
-    await runCmd(pmBin, ['node', 'check-imports-cjs.cjs'], { cwd: workDir, env });
-    await runCmd(pmBin, ['node', 'check-imports-esm.mjs'], { cwd: workDir, env });
-    if (runFullSuite) {
-      await runCmd(pmBin, ['node', 'xxhash-addon.test.cjs'], {
-        cwd: workDir,
-        env: { ...env, XXHASH_ADDON_PATH: 'xxhash-addon' }
-      });
-    }
-  } else if (pm === 'bun') {
-    await runCmd(pmBin, ['run', 'check-imports-cjs.cjs'], { cwd: workDir, env });
-    await runCmd(pmBin, ['run', 'check-imports-esm.mjs'], { cwd: workDir, env });
-  } else if (pm === 'deno') {
-    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', 'check-imports-cjs.cjs'], { cwd: workDir, env });
-    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', 'check-imports-esm.mjs'], { cwd: workDir, env });
-  } else {
-    await runCmd(process.execPath, ['check-imports-cjs.cjs'], { cwd: workDir, env });
-    await runCmd(process.execPath, ['check-imports-esm.mjs'], { cwd: workDir, env });
-    if (runFullSuite) {
-      await runCmd(process.execPath, ['xxhash-addon.test.cjs'], {
-        cwd: workDir,
-        env: { ...env, XXHASH_ADDON_PATH: 'xxhash-addon' }
-      });
-    }
+  if (runFullSuite && pm !== 'bun' && pm !== 'deno') {
+    fs.copyFileSync(path.join(REPO_ROOT, 'xxhash-addon.test.js'), path.join(workDir, 'xxhash-addon.test.cjs'));
+    await runInConsumer(workDir, pm, pmBin, { ...env, XXHASH_ADDON_PATH: 'xxhash-addon' }, 'xxhash-addon.test.cjs');
   }
 }
 
@@ -384,46 +354,26 @@ function assertNoScriptWarnings(installRes, pm, scenario) {
 }
 
 async function verifyLoadFailure(workDir, pm, pmBin, env, scenario) {
-  const cjsCode = [
-    "const assert = require('node:assert/strict');",
-    'let caught = null;',
-    "try { require('xxhash-addon'); } catch (err) { caught = err; }",
-    'assert.ok(caught instanceof Error, "Expected CJS require to throw an Error");',
+  const makeAssertions = (kind) => [
+    `assert.ok(caught instanceof Error, "Expected ${kind} load to throw an Error");`,
     'assert.ok(caught.message.includes(`${process.platform}-${process.arch}`), `Missing platform-arch in message: ${caught.message}`);',
     'assert.ok(caught.message.includes("xxhash-addon ships prebuilt binaries"), `Missing supported platforms summary: ${caught.message}`);',
     'assert.ok(caught.message.includes("https://github.com/ktrongnhan/xxhash-addon/issues"), `Missing issues URL: ${caught.message}`);',
     'assert.ok(caught.cause instanceof Error || (caught.cause && caught.cause.message), `Expected underlying cause on error: ${caught.stack}`);',
-    `console.log('CJS load-failure check PASS (${scenario}): ' + caught.message.split('\\n')[0]);`
-  ].join('\n') + '\n';
+    `console.log('${kind} load-failure check PASS (${scenario}): ' + caught.message.split('\\n')[0]);`
+  ];
 
-  const esmCode = [
-    "import assert from 'node:assert/strict';",
-    'let caught = null;',
-    "try { await import('xxhash-addon'); } catch (err) { caught = err; }",
-    'assert.ok(caught instanceof Error, "Expected ESM import to throw an Error");',
-    'assert.ok(caught.message.includes(`${process.platform}-${process.arch}`), `Missing platform-arch in message: ${caught.message}`);',
-    'assert.ok(caught.message.includes("xxhash-addon ships prebuilt binaries"), `Missing supported platforms summary: ${caught.message}`);',
-    'assert.ok(caught.message.includes("https://github.com/ktrongnhan/xxhash-addon/issues"), `Missing issues URL: ${caught.message}`);',
-    'assert.ok(caught.cause instanceof Error || (caught.cause && caught.cause.message), `Expected underlying cause on error: ${caught.stack}`);',
-    `console.log('ESM load-failure check PASS (${scenario}): ' + caught.message.split('\\n')[0]);`
-  ].join('\n') + '\n';
+  fs.writeFileSync(
+    path.join(workDir, '_check_load_fail.cjs'),
+    ["const assert = require('node:assert/strict');", 'let caught = null;', "try { require('xxhash-addon'); } catch (err) { caught = err; }", ...makeAssertions('CJS')].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(workDir, '_check_load_fail.mjs'),
+    ["import assert from 'node:assert/strict';", 'let caught = null;', "try { await import('xxhash-addon'); } catch (err) { caught = err; }", ...makeAssertions('ESM')].join('\n') + '\n'
+  );
 
-  fs.writeFileSync(path.join(workDir, '_check_load_fail.cjs'), cjsCode);
-  fs.writeFileSync(path.join(workDir, '_check_load_fail.mjs'), esmCode);
-
-  if (pm === 'yarn-pnp') {
-    await runCmd(pmBin, ['node', '_check_load_fail.cjs'], { cwd: workDir, env });
-    await runCmd(pmBin, ['node', '_check_load_fail.mjs'], { cwd: workDir, env });
-  } else if (pm === 'bun') {
-    await runCmd(pmBin, ['run', '_check_load_fail.cjs'], { cwd: workDir, env });
-    await runCmd(pmBin, ['run', '_check_load_fail.mjs'], { cwd: workDir, env });
-  } else if (pm === 'deno') {
-    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', '_check_load_fail.cjs'], { cwd: workDir, env });
-    await runCmd(pmBin, ['run', '--allow-read', '--allow-ffi', '--allow-env', '_check_load_fail.mjs'], { cwd: workDir, env });
-  } else {
-    await runCmd(process.execPath, ['_check_load_fail.cjs'], { cwd: workDir, env });
-    await runCmd(process.execPath, ['_check_load_fail.mjs'], { cwd: workDir, env });
-  }
+  await runInConsumer(workDir, pm, pmBin, env, '_check_load_fail.cjs');
+  await runInConsumer(workDir, pm, pmBin, env, '_check_load_fail.mjs');
 }
 
 async function runScenario(opts) {
@@ -497,7 +447,7 @@ async function runScenario(opts) {
         if (ignoreScripts) args.push('--ignore-scripts');
         installRes = await runCmd(pmBin, args, { cwd: workDir, env });
       } else if (opts.pm === 'yarn-pnp' || opts.pm === 'yarn-nm') {
-        setupYarnModern(workDir, pmBin, opts.pm === 'yarn-pnp' ? 'pnp' : 'node-modules', ignoreScripts);
+        setupYarnModern(workDir, opts.pm === 'yarn-pnp' ? 'pnp' : 'node-modules', ignoreScripts);
         installRes = await runCmd(pmBin, ['add', spec], { cwd: workDir, env });
       } else if (opts.pm === 'bun') {
         env.BUN_INSTALL_CACHE_DIR = path.join(baseTmp, 'bun-cache');
@@ -511,7 +461,7 @@ async function runScenario(opts) {
     assertNoScriptWarnings(installRes, opts.pm, opts.scenario);
 
     // Prebuilds-only tarball must never produce build/Release/addon.node during install
-    await verifyBuildArtifactPresence(workDir, opts.pm, pmBin, env, false);
+    await verifyNoBuildArtifact(workDir, opts.pm, pmBin, env);
 
     if (expectLoadFailure) {
       await verifyLoadFailure(workDir, opts.pm, pmBin, env, opts.scenario);

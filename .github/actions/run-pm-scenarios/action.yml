@@ -1,0 +1,59 @@
+name: Run PM install scenarios
+description: Optionally installs a specific package manager into RUNNER_TEMP and runs all 5 consumer install scenarios.
+
+inputs:
+  pm:
+    description: Package manager identifier for verify-install.js
+    required: true
+  bin:
+    description: Executable name (e.g. npm, pnpm, yarn, bun, deno)
+    required: true
+  package:
+    description: Optional npm package spec to install into tool-dir (e.g. npm@12, pnpm@10)
+    required: false
+    default: ''
+  tool-dir:
+    description: Subdirectory name under RUNNER_TEMP for installed PM (when package is set)
+    required: false
+    default: ''
+  tarball-dir:
+    description: Directory containing test tarballs
+    required: false
+    default: tarballs
+  fail-fast:
+    description: Whether to pass --fail-fast to verify-install.js
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PM_KIND: ${{ inputs.pm }}
+        PM_BIN_NAME: ${{ inputs.bin }}
+        PM_PKG: ${{ inputs.package }}
+        PM_TOOL_SUBDIR: ${{ inputs.tool-dir }}
+        TARBALL_DIR: ${{ inputs.tarball-dir }}
+        FAIL_FAST: ${{ inputs.fail-fast }}
+      run: |
+        if [ -n "$PM_PKG" ]; then
+          PM_DIR="$RUNNER_TEMP/$PM_TOOL_SUBDIR"
+          PM_BIN="$PM_DIR/node_modules/.bin/$PM_BIN_NAME"
+          if [ ! -e "$PM_BIN" ] && [ ! -e "$PM_BIN.cmd" ]; then
+            mkdir -p "$PM_DIR"
+            npm install --prefix "$PM_DIR" --no-audit --no-fund "$PM_PKG"
+          fi
+          [ "$RUNNER_OS" = "Windows" ] && PM_BIN="$(cygpath -w "$PM_BIN.cmd")"
+        else
+          PM_BIN="$PM_BIN_NAME"
+        fi
+        "$PM_BIN" --version
+        FF=""
+        [ "$FAIL_FAST" = "true" ] && FF="--fail-fast"
+        node test/consumer/verify-install.js \
+          --tarball-dir "$TARBALL_DIR" \
+          --pm "$PM_KIND" \
+          --pm-bin "$PM_BIN" \
+          --all-scenarios \
+          --block-compilers $FF

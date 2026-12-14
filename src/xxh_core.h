@@ -41,16 +41,7 @@
 #define ADDON_XXH64_STATE_AB_SZ  sizeof(XXH64_state_t)
 #define ADDON_XXH3_STATE_AB_SZ   (sizeof(XXH3_state_t) + ADDON_XXH3_STATE_ALIGN)
 
-extern const char ADDON_HEX_LUT[513];
-
 void addon_init_x86_dispatch(void);
-
-static inline void addon_encode_hex(const uint8_t *src, size_t nbytes, char *dst) {
-  size_t i;
-  for (i = 0; i < nbytes; i++) {
-    memcpy(dst + i * 2u, ADDON_HEX_LUT + (size_t)src[i] * 2u, 2u);
-  }
-}
 
 static inline XXH3_state_t *addon_align_xxh3_state(void *raw) {
   uintptr_t addr = (uintptr_t)raw;
@@ -165,9 +156,9 @@ static inline XXH128_hash_t addon_xxh3_128_secret_and_seed(const void *data, siz
 #endif
 }
 
-/* ── Streaming update helpers ── */
+/* ── Streaming update helper (shared by XXH3 64-bit & 128-bit; identical upstream routine) ── */
 
-static inline void addon_xxh3_64_update(XXH3_state_t *st, const void *data, size_t len) {
+static inline void addon_xxh3_update(XXH3_state_t *st, const void *data, size_t len) {
   if (len == 0u) {
     return;
   }
@@ -181,23 +172,6 @@ static inline void addon_xxh3_64_update(XXH3_state_t *st, const void *data, size
   (void)XXH3_64bits_update_dispatch(st, data, len);
 #else
   (void)XXH3_64bits_update(st, data, len);
-#endif
-}
-
-static inline void addon_xxh3_128_update(XXH3_state_t *st, const void *data, size_t len) {
-  if (len == 0u) {
-    return;
-  }
-  if (ADDON_LIKELY(len <= (size_t)(XXH3_INTERNALBUFFER_SIZE - st->bufferedSize))) {
-    memcpy(st->buffer + st->bufferedSize, data, len);
-    st->bufferedSize += (XXH32_hash_t)len;
-    st->totalLen += len;
-    return;
-  }
-#ifdef XXHASH_DISPATCH
-  (void)XXH3_128bits_update_dispatch(st, data, len);
-#else
-  (void)XXH3_128bits_update(st, data, len);
 #endif
 }
 

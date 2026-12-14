@@ -605,7 +605,7 @@ const {
   xxh128HashSeedInt, xxh128HashSeedHex, xxh128HashSeedBuf,
   xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf,
   xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf,
-  xxh128StateUpdate, xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
+  xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
 } = binding;
 
 function initXXH3State(state, mode, seed, secret) {
@@ -933,9 +933,9 @@ class XXHash128 {
   update(input) {
     const bin = normalizeInput(input);
     if (this.#secret === null) {
-      xxh128StateUpdate(this.#state, bin);
+      xxh3StateUpdate(this.#state, bin);
     } else {
-      xxh128StateUpdate(this.#state, bin, this.#secret);
+      xxh3StateUpdate(this.#state, bin, this.#secret);
     }
     return this;
   }

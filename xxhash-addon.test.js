@@ -44,6 +44,31 @@ function u128Hex(low64, high64) { return u64Hex(high64) + u64Hex(low64); }
 // Runs in every environment — including compiler-less prebuild containers
 // ══════════════════════════════════════════════════════════════════════
 
+function verifyUpstreamVector(Cls, data, seedVal, ctorArg, expectedHex, expectedInt, isZeroSeed, testEmptySplit) {
+  if (isZeroSeed) {
+    assert.strictEqual(hex(Cls.hash(data)), expectedHex);
+    assert.strictEqual(Cls.hashInt(data), expectedInt);
+    assert.strictEqual(Cls.hashHex(data).toUpperCase(), expectedHex);
+  }
+  const bound = Cls.withSeed(seedVal);
+  assert.strictEqual(hex(bound.hash(data)), expectedHex);
+  assert.strictEqual(bound.hashInt(data), expectedInt);
+  assert.strictEqual(bound.hashHex(data).toUpperCase(), expectedHex);
+
+  const h = new Cls(ctorArg);
+  h.update(data);
+  assert.strictEqual(hex(h.digest()), expectedHex);
+  h.reset();
+  if (data.length > 0) {
+    h.update(data.subarray(0, 1));
+    h.update(Buffer.alloc(0));
+    h.update(data.subarray(1));
+  } else if (testEmptySplit) {
+    h.update(Buffer.alloc(0));
+  }
+  assert.strictEqual(hex(h.digest()), expectedHex);
+}
+
 console.log('Upstream xsum_sanity_check - XXHash32 (all official vectors)');
 const XSUM_XXH32 = [
   [0, 0, 0x02CC5D05],
@@ -56,31 +81,10 @@ const XSUM_XXH32 = [
   [222, PRIME32, 0x58803C5F]
 ];
 for (const [len, s, expectedNum] of XSUM_XXH32) {
-  const exp = u32Hex(expectedNum);
-  const data = sanityBuffer.subarray(0, len);
-  if (s === 0) {
-    assert.strictEqual(hex(XXHash32.hash(data)), exp);
-    assert.strictEqual(XXHash32.hashInt(data), expectedNum >>> 0);
-    assert.strictEqual(XXHash32.hashHex(data).toUpperCase(), exp);
-  }
-  const bound = XXHash32.withSeed(s);
-  assert.strictEqual(hex(bound.hash(data)), exp);
-  assert.strictEqual(bound.hashInt(data), expectedNum >>> 0);
-  assert.strictEqual(bound.hashHex(data).toUpperCase(), exp);
-
-  // Streaming: single update + split + empty chunk + reset
-  const h = new XXHash32(s === PRIME32 ? buf_seed : s);
-  h.update(data);
-  assert.strictEqual(hex(h.digest()), exp);
-  h.reset();
-  if (len > 0) {
-    h.update(data.subarray(0, 1));
-    h.update(Buffer.alloc(0));
-    h.update(data.subarray(1));
-  } else {
-    h.update(Buffer.alloc(0));
-  }
-  assert.strictEqual(hex(h.digest()), exp);
+  verifyUpstreamVector(
+    XXHash32, sanityBuffer.subarray(0, len), s, s === PRIME32 ? buf_seed : s,
+    u32Hex(expectedNum), expectedNum >>> 0, s === 0, true
+  );
 }
 
 console.log('Upstream xsum_sanity_check - XXHash64 (all official vectors)');
@@ -96,28 +100,10 @@ const XSUM_XXH64 = [
   [222, PRIME32_BIG, 0x20CB8AB7AE10C14An]
 ];
 for (const [len, s, expectedBig] of XSUM_XXH64) {
-  const exp = u64Hex(expectedBig);
-  const data = sanityBuffer.subarray(0, len);
-  if (s === 0n) {
-    assert.strictEqual(hex(XXHash64.hash(data)), exp);
-    assert.strictEqual(XXHash64.hashInt(data), expectedBig);
-    assert.strictEqual(XXHash64.hashHex(data).toUpperCase(), exp);
-  }
-  const bound = XXHash64.withSeed(s);
-  assert.strictEqual(hex(bound.hash(data)), exp);
-  assert.strictEqual(bound.hashInt(data), expectedBig);
-  assert.strictEqual(bound.hashHex(data).toUpperCase(), exp);
-
-  const h = new XXHash64(s === PRIME32_BIG ? buf_seed : s);
-  h.update(data);
-  assert.strictEqual(hex(h.digest()), exp);
-  h.reset();
-  if (len > 0) {
-    h.update(data.subarray(0, 1));
-    h.update(Buffer.alloc(0));
-    h.update(data.subarray(1));
-  }
-  assert.strictEqual(hex(h.digest()), exp);
+  verifyUpstreamVector(
+    XXHash64, sanityBuffer.subarray(0, len), s, s === PRIME32_BIG ? buf_seed : s,
+    u64Hex(expectedBig), expectedBig, s === 0n, false
+  );
 }
 
 console.log('Upstream xsum_sanity_check - XXHash3 default & seeded (all 28 official vectors)');
@@ -152,28 +138,10 @@ const XSUM_XXH3 = [
   [2367, PRIME64_BIG, 0xD2DB3415B942B42An]
 ];
 for (const [len, s, expectedBig] of XSUM_XXH3) {
-  const exp = u64Hex(expectedBig);
-  const data = sanityBuffer.subarray(0, len);
-  if (s === 0n) {
-    assert.strictEqual(hex(XXHash3.hash(data)), exp);
-    assert.strictEqual(XXHash3.hashInt(data), expectedBig);
-    assert.strictEqual(XXHash3.hashHex(data).toUpperCase(), exp);
-  }
-  const bound = XXHash3.withSeed(s);
-  assert.strictEqual(hex(bound.hash(data)), exp);
-  assert.strictEqual(bound.hashInt(data), expectedBig);
-  assert.strictEqual(bound.hashHex(data).toUpperCase(), exp);
-
-  const h = new XXHash3(s === PRIME64_BIG ? big_seed : s);
-  h.update(data);
-  assert.strictEqual(hex(h.digest()), exp);
-  h.reset();
-  if (len > 0) {
-    h.update(data.subarray(0, 1));
-    h.update(Buffer.alloc(0));
-    h.update(data.subarray(1));
-  }
-  assert.strictEqual(hex(h.digest()), exp);
+  verifyUpstreamVector(
+    XXHash3, sanityBuffer.subarray(0, len), s, s === PRIME64_BIG ? big_seed : s,
+    u64Hex(expectedBig), expectedBig, s === 0n, false
+  );
 }
 
 console.log('Upstream xsum_sanity_check - XXHash3 custom secret (all 13 official vectors)');
@@ -204,7 +172,6 @@ for (const [len, expectedBig] of XSUM_XXH3_SECRET) {
     assert.strictEqual(hex(xxh3SecSeed0.hash(data)), exp);
     assert.strictEqual(hex(xxh3SecSeed0.createHasher().update(data).digest()), exp);
   }
-
   const h = new XXHash3(secret);
   h.update(data);
   assert.strictEqual(hex(h.digest()), exp);
@@ -247,30 +214,11 @@ const XSUM_XXH128 = [
   [2367, PRIME32_BIG, 0x6F5360AE69C2F406n, 0xD23AAE4B76C31ECBn]
 ];
 for (const [len, s, low64, high64] of XSUM_XXH128) {
-  const exp = u128Hex(low64, high64);
-  const expInt = (high64 << 64n) | low64;
-  const data = sanityBuffer.subarray(0, len);
-  if (s === 0n) {
-    assert.strictEqual(hex(XXHash128.hash(data)), exp);
-    assert.strictEqual(XXHash128.hashInt(data), expInt);
-    assert.strictEqual(XXHash128.hashHex(data).toUpperCase(), exp);
-  }
-  const bound = XXHash128.withSeed(s);
-  assert.strictEqual(hex(bound.hash(data)), exp);
-  assert.strictEqual(bound.hashInt(data), expInt);
-  assert.strictEqual(bound.hashHex(data).toUpperCase(), exp);
-
   const seedArg = s === PRIME32_BIG ? buf_seed : s === PRIME64_BIG ? big_seed : s;
-  const h = new XXHash128(seedArg);
-  h.update(data);
-  assert.strictEqual(hex(h.digest()), exp);
-  h.reset();
-  if (len > 0) {
-    h.update(data.subarray(0, 1));
-    h.update(Buffer.alloc(0));
-    h.update(data.subarray(1));
-  }
-  assert.strictEqual(hex(h.digest()), exp);
+  verifyUpstreamVector(
+    XXHash128, sanityBuffer.subarray(0, len), s, seedArg,
+    u128Hex(low64, high64), (high64 << 64n) | low64, s === 0n, false
+  );
 }
 
 console.log('Upstream xsum_sanity_check - XXHash128 custom secret (all 4 official vectors)');
@@ -472,7 +420,7 @@ console.log('v2.2 - UTF-8 strings (empty, NUL, short, medium, long > 65536, mult
     'café résumé naïve über façade',
     '日本語のテスト文字列🔥🚀✨🎉',
     '日'.repeat(20) + '🚀'.repeat(20),
-    'あ'.repeat(30000), // > 65536 UTF-8 bytes inside medium tier (30000 <= 65536 units, 90000 UTF-8 bytes)
+    'あ'.repeat(30000), // 30000 UTF-16 code units -> 90000 UTF-8 bytes (> 65536)
     'hi\uD800there\uDFFFend', // unpaired surrogates -> U+FFFD matching Buffer.from(..., 'utf8')
     'z'.repeat(70000) + '🚀\0\uD800'
   ];

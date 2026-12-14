@@ -20,7 +20,7 @@ import { XXHash3, XXHash128 } from 'xxhash-addon';
 
 const key = Buffer.from('user:9f8b2a1c-4d3e-4a7b-8c1d-2e5f6a7b8c9d');
 
-// One-shot hashing — Buffer, TypedArray, DataView, ArrayBuffer, or UTF-8 string
+// One-shot hashing — Buffer, TypedArray, DataView, ArrayBuffer, SharedArrayBuffer, or UTF-8 string
 XXHash3.hashInt(key);            // 64-bit BigInt   · ~51–99 ns  (zero Buffer alloc)
 XXHash3.hash(key);               // 8-byte Buffer   · ~71–155 ns (3.3–7.4× faster vs v2.1.2)
 XXHash3.hashHex('hello there');  // 16-char hex     · UTF-8 strings accepted directly
@@ -45,19 +45,19 @@ CommonJS works out of the box too: `const { XXHash32, XXHash64, XXHash3, XXHash1
 ## Why `xxhash-addon`?
 
 - **Real SIMD, zero shortcuts:** Pure-C99 Node-API v8 (`NAPI_VERSION=8`) wrapper around [xxHash](https://github.com/Cyan4973/xxHash) `v0.8.4` (`XXH32`, `XXH64`, `XXH3`, `XXH128`) with runtime AVX2/AVX-512 dispatch on x64 and NEON on ARM64, canonical big-endian output, and zero-`napi_unwrap` 64-byte-aligned streaming states.
-- **Memory-safe & battle-tested:** Always-on C-layer argument, bounds, and seed/secret checks throw clean `TypeError` / `RangeError` exceptions instead of crashing. CI tests official xxHash sanity vectors, `worker_threads`, cross-realm `node:vm`, and ASan/UBSan/LSan sanitizers.
-- **Audited prebuilds, zero install scripts:** Ships prebuilt Clang binaries for all 8 platforms (ABI-audited via [`scripts/audit-binary.js`](./scripts/audit-binary.js)), a single 3 KB runtime dependency ([`node-gyp-build`](https://github.com/prebuild/node-gyp-build), zero transitive deps), zero lifecycle scripts (works seamlessly with `pnpm` v10–v12+, `npm`, `Yarn` PnP, `Bun`, and `Deno`), and npm provenance on every release.
+- **Memory-safe & battle-tested:** Always-on C-layer argument, bounds, and seed/secret checks throw clean `TypeError` / `RangeError` exceptions instead of crashing. CI verifies official xxHash sanity vectors, differential testing against a standalone scalar C oracle and upstream `xxhsum` CLI, `worker_threads`, cross-realm `node:vm`, and ASan/UBSan/LSan sanitizers.
+- **Audited prebuilds, zero install scripts:** Ships prebuilt Clang binaries for all 8 platforms (ABI-audited via [`scripts/audit-binary.js`](https://github.com/ktrongnhan/xxhash-addon/blob/master/scripts/audit-binary.js)), a single 3 KB runtime dependency ([`node-gyp-build`](https://github.com/prebuild/node-gyp-build), zero transitive deps), zero lifecycle scripts (works seamlessly with `pnpm` v10–v12+, `npm`, `Yarn` PnP, `Bun`, and `Deno`), and npm provenance on every release.
 - **Honest, anti-benchmaxxing benchmarks:** Measured across all 4 algorithms × 8 prebuilt platforms × Node 18–26 (39 cells) using deterministic distinct-key corpora and a 32 MB distinct-chunk slab (no single-buffer L1 cache replay), pre-timing digest verification, 7 interleaved rounds with GC barriers, and `⚠` IQR dispersion markers.
-- **Drop-in `v2.x` compatibility:** Runs on Node.js `>=16.0.0`, Bun, and Deno with bundled TypeScript declarations ([`index.d.ts`](./index.d.ts)) and 100% backwards compatibility across `v2.x`.
+- **Drop-in `v2.x` API compatibility:** Runs on supported prebuilt platforms with Node.js `>=16.0.0`, Bun, and Deno, with bundled TypeScript declarations ([`index.d.ts`](./index.d.ts)) and backwards-compatible `v2.x` APIs.
 
 ## Benchmarks
 
 <!-- BENCHMARK_RESULTS_START -->
 > Compiled consistently with Clang across all 8 prebuilt platforms (Node 24 LTS headline; median of 7 interleaved rounds with GC barriers; `⚠` marks cells with IQR > 8%). Baselines: published `xxhash-addon@2.1.2` and built-in `zlib.crc32`. All inputs use deterministic distinct-key corpora and a 32 MB distinct-chunk streaming slab (no single-buffer L1 replay).
 
-![32 MB Distinct-Chunk Streaming Throughput (Node 24 LTS)](assets/benchmark-streaming.svg)
+![32 MB Distinct-Chunk Streaming Throughput (Node 24 LTS)](https://raw.githubusercontent.com/ktrongnhan/xxhash-addon/master/assets/benchmark-streaming.svg)
 
-![Mixed Real-World Keys Latency (Node 24 LTS)](assets/benchmark-latency.svg)
+![Mixed Real-World Keys Latency (Node 24 LTS)](https://raw.githubusercontent.com/ktrongnhan/xxhash-addon/master/assets/benchmark-latency.svg)
 
 *Generated at 2026-12-12T14:38:02.193Z with xxHash v0.8.4 · Full 39-cell reports (all 4 algorithms × 8 platforms × Node 18–26) are published in [GitHub Actions Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml).*
 
@@ -108,7 +108,7 @@ See [`index.d.ts`](./index.d.ts) for full TypeScript signatures.
 
 ## Contribution
 
-Building from source, ASan/UBSan/LSan sanitizer testing, upgrading `xxHash`, and release procedures are documented in [CONTRIBUTING.md](./CONTRIBUTING.md).
+Building from source, ASan/UBSan/LSan sanitizer testing, upgrading `xxHash`, and release procedures are documented in [CONTRIBUTING.md](https://github.com/ktrongnhan/xxhash-addon/blob/master/CONTRIBUTING.md).
 
 ## License
 

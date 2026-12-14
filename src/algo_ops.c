@@ -1,6 +1,31 @@
 #include "input.h"
 
-/* ── Big-endian canonical writers (zero stack struct / zero canary) ── */
+/* ── Hex LUT & big-endian canonical writers (zero stack struct / zero canary) ── */
+
+static const char ADDON_HEX_LUT[513] =
+    "000102030405060708090a0b0c0d0e0f"
+    "101112131415161718191a1b1c1d1e1f"
+    "202122232425262728292a2b2c2d2e2f"
+    "303132333435363738393a3b3c3d3e3f"
+    "404142434445464748494a4b4c4d4e4f"
+    "505152535455565758595a5b5c5d5e5f"
+    "606162636465666768696a6b6c6d6e6f"
+    "707172737475767778797a7b7c7d7e7f"
+    "808182838485868788898a8b8c8d8e8f"
+    "909192939495969798999a9b9c9d9e9f"
+    "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+    "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+    "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+    "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
+    "e0e1e2e3e4e5e6e7e8e9eaebecedeeef"
+    "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
+
+static inline void addon_encode_hex(const uint8_t *src, size_t nbytes, char *dst) {
+  size_t i;
+  for (i = 0; i < nbytes; i++) {
+    memcpy(dst + i * 2u, ADDON_HEX_LUT + (size_t)src[i] * 2u, 2u);
+  }
+}
 
 static inline void store_be32(uint8_t *dst, uint32_t v) {
   dst[0] = (uint8_t)(v >> 24);
@@ -163,204 +188,79 @@ static napi_value derive_secret_from_seed(napi_env env, napi_callback_info info)
  * Macros for zero-copy binary one-shot callbacks
  * ══════════════════════════════════════════════════════════════════════ */
 
-/* Default (seed=0) one-shot family */
+#define WRITE_AND_RETURN_OUT_BUF(ENV, OUT_ARG, WIDTH, STORE_BE, SUM) \
+  do {                                                               \
+    uint8_t *out_ptr = NULL;                                         \
+    if (ADDON_UNLIKELY(!addon_extract_out_buf((ENV), (OUT_ARG), (WIDTH), &out_ptr))) { \
+      return NULL;                                                   \
+    }                                                                \
+    STORE_BE(out_ptr, (SUM));                                        \
+    return (OUT_ARG);                                                \
+  } while (0)
+
+#define DEFINE_ONESHOT_TRIO(BASE, ARGC_IN, ARGS_DECL, EXTRACT_COND, HASH_CALL, HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE) \
+  static napi_value BASE##_int(napi_env env, napi_callback_info info) {                      \
+    size_t argc = (ARGC_IN);                                                                 \
+    napi_value args[(ARGC_IN)];                                                              \
+    ARGS_DECL                                                                                \
+    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||    \
+                       argc < (ARGC_IN) || (EXTRACT_COND))) {                                \
+      return NULL;                                                                           \
+    }                                                                                        \
+    return RET_INT(env, (HASH_CALL));                                                        \
+  }                                                                                          \
+  static napi_value BASE##_hex(napi_env env, napi_callback_info info) {                      \
+    size_t argc = (ARGC_IN);                                                                 \
+    napi_value args[(ARGC_IN)];                                                              \
+    ARGS_DECL                                                                                \
+    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||    \
+                       argc < (ARGC_IN) || (EXTRACT_COND))) {                                \
+      return NULL;                                                                           \
+    }                                                                                        \
+    return RET_HEX(env, (HASH_CALL));                                                        \
+  }                                                                                          \
+  static napi_value BASE##_buf(napi_env env, napi_callback_info info) {                      \
+    size_t argc = (ARGC_IN) + 1u;                                                            \
+    napi_value args[(ARGC_IN) + 1u];                                                         \
+    ARGS_DECL                                                                                \
+    HASH_T sum;                                                                              \
+    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||    \
+                       argc < (ARGC_IN) + 1u || (EXTRACT_COND))) {                           \
+      return NULL;                                                                           \
+    }                                                                                        \
+    sum = (HASH_CALL);                                                                       \
+    WRITE_AND_RETURN_OUT_BUF(env, args[(ARGC_IN)], (WIDTH), STORE_BE, sum);                  \
+  }
+
 #define DEFINE_DEFAULT_ONESHOTS(PREFIX, HASH_T, WIDTH, HASH_EXPR, RET_INT, RET_HEX, STORE_BE) \
-  static napi_value PREFIX##_hash_int(napi_env env, napi_callback_info info) {                \
-    size_t argc = 1;                                                                          \
-    napi_value arg0 = NULL;                                                                   \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, &arg0, NULL, NULL) != napi_ok ||    \
-                       argc < 1u)) {                                                          \
-      napi_throw_type_error(env, NULL, "Expected 1 input argument");                          \
-      return NULL;                                                                            \
-    }                                                                                         \
-    if (ADDON_UNLIKELY(!addon_extract_binary(env, arg0, &data, &len))) {                      \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_INT(env, HASH_EXPR(data, len));                                                \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_hex(napi_env env, napi_callback_info info) {                \
-    size_t argc = 1;                                                                          \
-    napi_value arg0 = NULL;                                                                   \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, &arg0, NULL, NULL) != napi_ok ||    \
-                       argc < 1u)) {                                                          \
-      napi_throw_type_error(env, NULL, "Expected 1 input argument");                          \
-      return NULL;                                                                            \
-    }                                                                                         \
-    if (ADDON_UNLIKELY(!addon_extract_binary(env, arg0, &data, &len))) {                      \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_HEX(env, HASH_EXPR(data, len));                                                \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_buf(napi_env env, napi_callback_info info) {                \
-    size_t argc = 2;                                                                          \
-    napi_value args[2];                                                                       \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    HASH_T sum;                                                                               \
-    uint8_t *out_ptr = NULL;                                                                  \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u)) {                                                          \
-      napi_throw_type_error(env, NULL, "Expected input and output Buffer");                   \
-      return NULL;                                                                            \
-    }                                                                                         \
-    if (ADDON_UNLIKELY(!addon_extract_binary(env, args[0], &data, &len))) {                   \
-      return NULL;                                                                            \
-    }                                                                                         \
-    sum = HASH_EXPR(data, len);                                                               \
-    if (ADDON_UNLIKELY(!addon_extract_out_buf(env, args[1], (WIDTH), &out_ptr))) {            \
-      return NULL;                                                                            \
-    }                                                                                         \
-    STORE_BE(out_ptr, sum);                                                                   \
-    return args[1];                                                                           \
-  }
+  DEFINE_ONESHOT_TRIO(                                                                        \
+      PREFIX##_hash, 1u,                                                                      \
+      const uint8_t *data = NULL; size_t len = 0;,                                            \
+      !addon_extract_binary(env, args[0], &data, &len),                                       \
+      HASH_EXPR(data, len),                                                                   \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)
 
-/* Seeded one-shot family */
 #define DEFINE_SEED_ONESHOTS(PREFIX, HASH_T, SEED_T, EXTRACT_SEED, WIDTH, HASH_EXPR, RET_INT, RET_HEX, STORE_BE) \
-  static napi_value PREFIX##_hash_seed_int(napi_env env, napi_callback_info info) {           \
-    size_t argc = 2;                                                                          \
-    napi_value args[2];                                                                       \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    SEED_T seed = 0;                                                                          \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !EXTRACT_SEED(env, args[1], &seed))) {                                 \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_INT(env, HASH_EXPR(data, len, seed));                                          \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_seed_hex(napi_env env, napi_callback_info info) {           \
-    size_t argc = 2;                                                                          \
-    napi_value args[2];                                                                       \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    SEED_T seed = 0;                                                                          \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !EXTRACT_SEED(env, args[1], &seed))) {                                 \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_HEX(env, HASH_EXPR(data, len, seed));                                          \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_seed_buf(napi_env env, napi_callback_info info) {           \
-    size_t argc = 3;                                                                          \
-    napi_value args[3];                                                                       \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    SEED_T seed = 0;                                                                          \
-    HASH_T sum;                                                                               \
-    uint8_t *out_ptr = NULL;                                                                  \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 3u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !EXTRACT_SEED(env, args[1], &seed))) {                                 \
-      return NULL;                                                                            \
-    }                                                                                         \
-    sum = HASH_EXPR(data, len, seed);                                                         \
-    if (ADDON_UNLIKELY(!addon_extract_out_buf(env, args[2], (WIDTH), &out_ptr))) {            \
-      return NULL;                                                                            \
-    }                                                                                         \
-    STORE_BE(out_ptr, sum);                                                                   \
-    return args[2];                                                                           \
-  }
+  DEFINE_ONESHOT_TRIO(                                                                        \
+      PREFIX##_hash_seed, 2u,                                                                 \
+      const uint8_t *data = NULL; size_t len = 0; SEED_T seed = 0;,                           \
+      !addon_extract_binary(env, args[0], &data, &len) || !EXTRACT_SEED(env, args[1], &seed), \
+      HASH_EXPR(data, len, seed),                                                             \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)
 
-/* Secret and SecretAndSeed one-shot family (XXH3 / XXH128) */
 #define DEFINE_SECRET_ONESHOTS(PREFIX, HASH_T, WIDTH, SEC_EXPR, SECSEED_EXPR, RET_INT, RET_HEX, STORE_BE) \
-  static napi_value PREFIX##_hash_secret_int(napi_env env, napi_callback_info info) {         \
-    size_t argc = 2;                                                                          \
-    napi_value args[2];                                                                       \
-    const uint8_t *data = NULL, *sec = NULL;                                                  \
-    size_t len = 0, sec_len = 0;                                                              \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !addon_extract_secret(env, args[1], &sec, &sec_len))) {                \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_INT(env, SEC_EXPR(data, len, sec, sec_len));                                   \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_secret_hex(napi_env env, napi_callback_info info) {         \
-    size_t argc = 2;                                                                          \
-    napi_value args[2];                                                                       \
-    const uint8_t *data = NULL, *sec = NULL;                                                  \
-    size_t len = 0, sec_len = 0;                                                              \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !addon_extract_secret(env, args[1], &sec, &sec_len))) {                \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_HEX(env, SEC_EXPR(data, len, sec, sec_len));                                   \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_secret_buf(napi_env env, napi_callback_info info) {         \
-    size_t argc = 3;                                                                          \
-    napi_value args[3];                                                                       \
-    const uint8_t *data = NULL, *sec = NULL;                                                  \
-    size_t len = 0, sec_len = 0;                                                              \
-    HASH_T sum;                                                                               \
-    uint8_t *out_ptr = NULL;                                                                  \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 3u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !addon_extract_secret(env, args[1], &sec, &sec_len))) {                \
-      return NULL;                                                                            \
-    }                                                                                         \
-    sum = SEC_EXPR(data, len, sec, sec_len);                                                  \
-    if (ADDON_UNLIKELY(!addon_extract_out_buf(env, args[2], (WIDTH), &out_ptr))) {            \
-      return NULL;                                                                            \
-    }                                                                                         \
-    STORE_BE(out_ptr, sum);                                                                   \
-    return args[2];                                                                           \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_secseed_int(napi_env env, napi_callback_info info) {        \
-    size_t argc = 3;                                                                          \
-    napi_value args[3];                                                                       \
-    const uint8_t *data = NULL, *sec = NULL;                                                  \
-    size_t len = 0, sec_len = 0;                                                              \
-    uint64_t seed = 0;                                                                        \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 3u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !addon_extract_secret(env, args[1], &sec, &sec_len) ||                 \
-                       !addon_extract_u64_seed(env, args[2], &seed))) {                       \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_INT(env, SECSEED_EXPR(data, len, sec, sec_len, seed));                         \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_secseed_hex(napi_env env, napi_callback_info info) {        \
-    size_t argc = 3;                                                                          \
-    napi_value args[3];                                                                       \
-    const uint8_t *data = NULL, *sec = NULL;                                                  \
-    size_t len = 0, sec_len = 0;                                                              \
-    uint64_t seed = 0;                                                                        \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 3u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !addon_extract_secret(env, args[1], &sec, &sec_len) ||                 \
-                       !addon_extract_u64_seed(env, args[2], &seed))) {                       \
-      return NULL;                                                                            \
-    }                                                                                         \
-    return RET_HEX(env, SECSEED_EXPR(data, len, sec, sec_len, seed));                         \
-  }                                                                                           \
-  static napi_value PREFIX##_hash_secseed_buf(napi_env env, napi_callback_info info) {        \
-    size_t argc = 4;                                                                          \
-    napi_value args[4];                                                                       \
-    const uint8_t *data = NULL, *sec = NULL;                                                  \
-    size_t len = 0, sec_len = 0;                                                              \
-    uint64_t seed = 0;                                                                        \
-    HASH_T sum;                                                                               \
-    uint8_t *out_ptr = NULL;                                                                  \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 4u || !addon_extract_binary(env, args[0], &data, &len) ||       \
-                       !addon_extract_secret(env, args[1], &sec, &sec_len) ||                 \
-                       !addon_extract_u64_seed(env, args[2], &seed))) {                       \
-      return NULL;                                                                            \
-    }                                                                                         \
-    sum = SECSEED_EXPR(data, len, sec, sec_len, seed);                                        \
-    if (ADDON_UNLIKELY(!addon_extract_out_buf(env, args[3], (WIDTH), &out_ptr))) {            \
-      return NULL;                                                                            \
-    }                                                                                         \
-    STORE_BE(out_ptr, sum);                                                                   \
-    return args[3];                                                                           \
-  }
+  DEFINE_ONESHOT_TRIO(                                                                        \
+      PREFIX##_hash_secret, 2u,                                                               \
+      const uint8_t *data = NULL; const uint8_t *sec = NULL; size_t len = 0; size_t sec_len = 0;, \
+      !addon_extract_binary(env, args[0], &data, &len) || !addon_extract_secret(env, args[1], &sec, &sec_len), \
+      SEC_EXPR(data, len, sec, sec_len),                                                      \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)                                              \
+  DEFINE_ONESHOT_TRIO(                                                                        \
+      PREFIX##_hash_secseed, 3u,                                                              \
+      const uint8_t *data = NULL; const uint8_t *sec = NULL; size_t len = 0; size_t sec_len = 0; uint64_t seed = 0;, \
+      !addon_extract_binary(env, args[0], &data, &len) || !addon_extract_secret(env, args[1], &sec, &sec_len) || !addon_extract_u64_seed(env, args[2], &seed), \
+      SECSEED_EXPR(data, len, sec, sec_len, seed),                                            \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)
 
 /* Instantiate one-shots for all 4 algorithms */
 #define XXH32_DEF(d, l) addon_xxh32_hash((d), (l), 0u)
@@ -445,17 +345,12 @@ DEFINE_SECRET_ONESHOTS(xxh128, XXH128_hash_t, 16u, addon_xxh3_128_secret, addon_
     napi_value args[2];                                                                       \
     void *raw = NULL;                                                                         \
     HASH_T sum;                                                                               \
-    uint8_t *out_ptr = NULL;                                                                  \
     if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
                        argc < 2u || !addon_extract_state_ab(env, args[0], (AB_SZ), &raw))) {  \
       return NULL;                                                                            \
     }                                                                                         \
     sum = DIGEST_FN((const STATE_T *)raw);                                                    \
-    if (ADDON_UNLIKELY(!addon_extract_out_buf(env, args[1], (WIDTH), &out_ptr))) {            \
-      return NULL;                                                                            \
-    }                                                                                         \
-    STORE_BE(out_ptr, sum);                                                                   \
-    return args[1];                                                                           \
+    WRITE_AND_RETURN_OUT_BUF(env, args[1], (WIDTH), STORE_BE, sum);                           \
   }                                                                                           \
   static napi_value PREFIX##_state_clone(napi_env env, napi_callback_info info) {             \
     size_t argc = 2;                                                                          \
@@ -565,96 +460,94 @@ static napi_value xxh3_state_clone(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
-#define DEFINE_XXH3_STREAM(PREFIX, UPDATE_FN, DIGEST_FN, HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE) \
-  static napi_value PREFIX##_state_update(napi_env env, napi_callback_info info) {            \
-    size_t argc = 3;                                                                          \
-    napi_value args[3];                                                                       \
-    void *raw = NULL;                                                                         \
-    XXH3_state_t *st;                                                                         \
-    const uint8_t *data = NULL;                                                               \
-    size_t len = 0;                                                                           \
-    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u ||                                                           \
-                       !addon_extract_state_ab(env, args[0], ADDON_XXH3_STATE_AB_SZ, &raw) || \
-                       !addon_extract_binary(env, args[1], &data, &len))) {                   \
-      return NULL;                                                                            \
-    }                                                                                         \
-    st = addon_align_xxh3_state(raw);                                                         \
-    if (ADDON_UNLIKELY(argc >= 3u)) {                                                         \
-      if (!xxh3_rebind_secret(env, st, args[2])) {                                            \
-        return NULL;                                                                          \
-      }                                                                                       \
-    }                                                                                         \
-    UPDATE_FN(st, data, len);                                                                 \
-    return NULL;                                                                              \
-  }                                                                                           \
+/* Shared update for both XXH3 (64-bit) and XXH128 (identical upstream accumulation routine) */
+static napi_value xxh3_state_update(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  void *raw = NULL;
+  XXH3_state_t *st;
+  const uint8_t *data = NULL;
+  size_t len = 0;
+  if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||
+                     argc < 2u ||
+                     !addon_extract_state_ab(env, args[0], ADDON_XXH3_STATE_AB_SZ, &raw) ||
+                     !addon_extract_binary(env, args[1], &data, &len))) {
+    return NULL;
+  }
+  st = addon_align_xxh3_state(raw);
+  if (ADDON_UNLIKELY(argc >= 3u)) {
+    if (!xxh3_rebind_secret(env, st, args[2])) {
+      return NULL;
+    }
+  }
+  addon_xxh3_update(st, data, len);
+  return NULL;
+}
+
+static inline XXH3_state_t *extract_xxh3_digest_state(napi_env env, napi_value state_val,
+                                                      napi_value secret_val) {
+  void *raw = NULL;
+  XXH3_state_t *st;
+  if (ADDON_UNLIKELY(!addon_extract_state_ab(env, state_val, ADDON_XXH3_STATE_AB_SZ, &raw))) {
+    return NULL;
+  }
+  st = addon_align_xxh3_state(raw);
+  if (ADDON_UNLIKELY(secret_val != NULL)) {
+    if (!xxh3_rebind_secret(env, st, secret_val)) {
+      return NULL;
+    }
+  }
+  return st;
+}
+
+#define DEFINE_XXH3_DIGESTS(PREFIX, DIGEST_FN, HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)    \
   static napi_value PREFIX##_state_digest_int(napi_env env, napi_callback_info info) {        \
     size_t argc = 2;                                                                          \
     napi_value args[2];                                                                       \
-    void *raw = NULL;                                                                         \
     XXH3_state_t *st;                                                                         \
     if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 1u ||                                                           \
-                       !addon_extract_state_ab(env, args[0], ADDON_XXH3_STATE_AB_SZ, &raw))) {\
+                       argc < 1u)) {                                                          \
       return NULL;                                                                            \
     }                                                                                         \
-    st = addon_align_xxh3_state(raw);                                                         \
-    if (ADDON_UNLIKELY(argc >= 2u)) {                                                         \
-      if (!xxh3_rebind_secret(env, st, args[1])) {                                            \
-        return NULL;                                                                          \
-      }                                                                                       \
+    st = extract_xxh3_digest_state(env, args[0], argc >= 2u ? args[1] : NULL);                \
+    if (ADDON_UNLIKELY(st == NULL)) {                                                         \
+      return NULL;                                                                            \
     }                                                                                         \
     return RET_INT(env, DIGEST_FN(st));                                                       \
   }                                                                                           \
   static napi_value PREFIX##_state_digest_hex(napi_env env, napi_callback_info info) {        \
     size_t argc = 2;                                                                          \
     napi_value args[2];                                                                       \
-    void *raw = NULL;                                                                         \
     XXH3_state_t *st;                                                                         \
     if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 1u ||                                                           \
-                       !addon_extract_state_ab(env, args[0], ADDON_XXH3_STATE_AB_SZ, &raw))) {\
+                       argc < 1u)) {                                                          \
       return NULL;                                                                            \
     }                                                                                         \
-    st = addon_align_xxh3_state(raw);                                                         \
-    if (ADDON_UNLIKELY(argc >= 2u)) {                                                         \
-      if (!xxh3_rebind_secret(env, st, args[1])) {                                            \
-        return NULL;                                                                          \
-      }                                                                                       \
+    st = extract_xxh3_digest_state(env, args[0], argc >= 2u ? args[1] : NULL);                \
+    if (ADDON_UNLIKELY(st == NULL)) {                                                         \
+      return NULL;                                                                            \
     }                                                                                         \
     return RET_HEX(env, DIGEST_FN(st));                                                       \
   }                                                                                           \
   static napi_value PREFIX##_state_digest_buf(napi_env env, napi_callback_info info) {        \
     size_t argc = 3;                                                                          \
     napi_value args[3];                                                                       \
-    void *raw = NULL;                                                                         \
     XXH3_state_t *st;                                                                         \
     HASH_T sum;                                                                               \
-    uint8_t *out_ptr = NULL;                                                                  \
     if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||     \
-                       argc < 2u ||                                                           \
-                       !addon_extract_state_ab(env, args[0], ADDON_XXH3_STATE_AB_SZ, &raw))) {\
+                       argc < 2u)) {                                                          \
       return NULL;                                                                            \
     }                                                                                         \
-    st = addon_align_xxh3_state(raw);                                                         \
-    if (ADDON_UNLIKELY(argc >= 3u)) {                                                         \
-      if (!xxh3_rebind_secret(env, st, args[2])) {                                            \
-        return NULL;                                                                          \
-      }                                                                                       \
+    st = extract_xxh3_digest_state(env, args[0], argc >= 3u ? args[2] : NULL);                \
+    if (ADDON_UNLIKELY(st == NULL)) {                                                         \
+      return NULL;                                                                            \
     }                                                                                         \
     sum = DIGEST_FN(st);                                                                      \
-    if (ADDON_UNLIKELY(!addon_extract_out_buf(env, args[1], (WIDTH), &out_ptr))) {            \
-      return NULL;                                                                            \
-    }                                                                                         \
-    STORE_BE(out_ptr, sum);                                                                   \
-    return args[1];                                                                           \
+    WRITE_AND_RETURN_OUT_BUF(env, args[1], (WIDTH), STORE_BE, sum);                           \
   }
 
-DEFINE_XXH3_STREAM(xxh3, addon_xxh3_64_update, XXH3_64bits_digest, uint64_t, 8u,
-                   ret_u64_int, ret_u64_hex, store_be64)
-
-DEFINE_XXH3_STREAM(xxh128, addon_xxh3_128_update, XXH3_128bits_digest, XXH128_hash_t, 16u,
-                   ret_u128_int, ret_u128_hex, store_be128)
+DEFINE_XXH3_DIGESTS(xxh3, XXH3_64bits_digest, uint64_t, 8u, ret_u64_int, ret_u64_hex, store_be64)
+DEFINE_XXH3_DIGESTS(xxh128, XXH3_128bits_digest, XXH128_hash_t, 16u, ret_u128_int, ret_u128_hex, store_be128)
 
 /* ── Export table registration ── */
 
@@ -693,7 +586,7 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
       FN_DESC("xxh64StateDigestBuf", xxh64_state_digest_buf),
       FN_DESC("xxh64StateClone", xxh64_state_clone),
 
-      /* XXH3 */
+      /* XXH3 (reset, clone, and update are shared with XXH128) */
       FN_DESC("xxh3HashInt", xxh3_hash_int),
       FN_DESC("xxh3HashHex", xxh3_hash_hex),
       FN_DESC("xxh3HashBuf", xxh3_hash_buf),
@@ -729,7 +622,6 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
       FN_DESC("xxh128HashSecretAndSeedInt", xxh128_hash_secseed_int),
       FN_DESC("xxh128HashSecretAndSeedHex", xxh128_hash_secseed_hex),
       FN_DESC("xxh128HashSecretAndSeedBuf", xxh128_hash_secseed_buf),
-      FN_DESC("xxh128StateUpdate", xxh128_state_update),
       FN_DESC("xxh128StateDigestInt", xxh128_state_digest_int),
       FN_DESC("xxh128StateDigestHex", xxh128_state_digest_hex),
       FN_DESC("xxh128StateDigestBuf", xxh128_state_digest_buf)
@@ -753,8 +645,7 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
     return false;
   }
   if (napi_create_uint32(env, (uint32_t)ADDON_XXH3_STATE_AB_SZ, &v) != napi_ok ||
-      napi_set_named_property(env, sizes, "xxh3", v) != napi_ok ||
-      napi_set_named_property(env, sizes, "xxh128", v) != napi_ok) {
+      napi_set_named_property(env, sizes, "xxh3", v) != napi_ok) {
     return false;
   }
   if (napi_set_named_property(env, exports, "stateSizes", sizes) != napi_ok) {

@@ -8,21 +8,18 @@ git submodule update --init
 npm ci --ignore-scripts
 npm run ci:build
 npm test
+node test/oracle/verify-oracle.js
 npm run test:scripts
 npm run audit:binary
 npm run benchmark
 ```
 
-To verify release preparation, binary audit, and benchmark summary scripts locally (Node.js 20+, no extra dependencies required):
-
-```bash
-node --test scripts/*.test.js
-```
+`npm run test:scripts` requires Node.js 20+ (built-in `node:test`, zero extra dependencies).
 
 ## Sanitizer Testing (ASan + UBSan + LSan)
 
 ```bash
-npm run debug:build
+CC=clang CXX=clang npm run debug:build
 
 # macOS:
 DYLD_INSERT_LIBRARIES=$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib) \
@@ -43,6 +40,8 @@ git status
 git add xxHash
 git commit -m "Bump xxHash to <version>"
 ```
+
+When bumping `xxHash`, also update `xxhashVersion` in `benchmark.js`, the version mention in `README.md`, and the upstream sanity vectors in `xxhash-addon.test.js` if `xxHash/cli/xsum_sanity_check.c` changed.
 
 ## Releasing (Maintainers)
 

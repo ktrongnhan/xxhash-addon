@@ -7,14 +7,11 @@
   "preferUnplugged": true,
   "scripts": {
     "test": "node xxhash-addon.test.js",
-    "test:scripts": "node --test scripts/audit-binary.test.js scripts/benchmark.test.js",
+    "test:scripts": "node --test scripts/*.test.js",
     "audit:binary": "node scripts/audit-binary.js build/Release/addon.node",
     "benchmark": "node --expose-gc benchmark.js",
     "ci:build": "node-gyp rebuild --verbose --ensure --jobs max",
-    "debug:build": "DEBUG=1 node-gyp rebuild --debug --verbose --ensure --jobs max",
-    "debug:build:windows": "set DEBUG=1 && node-gyp rebuild --debug --verbose --ensure --jobs max && set DEBUG=",
-    "debug:test:windows": "set DEBUG=1 && node xxhash-addon.test.js && set DEBUG=",
-    "debug:benchmark:windows": "set DEBUG=1 && node benchmark.js && set DEBUG="
+    "debug:build": "DEBUG=1 node-gyp rebuild --debug --verbose --ensure --jobs max"
   },
   "files": [
     "/xxHash/LICENSE",

@@ -15,8 +15,7 @@
       "sources": [
         "src/addon.c",
         "src/algo_ops.c",
-        "src/input.c",
-        "src/hex_lut.c"
+        "src/input.c"
       ],
       "defines": [
         "NAPI_VERSION=8",
@@ -40,6 +39,20 @@
             "ldflags": [
               "-fuse-ld=lld"
             ]
+          }
+        ],
+        [
+          "OS=='mac'",
+          {
+            "xcode_settings": {
+              "MACOSX_DEPLOYMENT_TARGET": "<(macos_target)",
+              "GCC_C_LANGUAGE_STANDARD": "c99",
+              "GCC_OPTIMIZATION_LEVEL": "3",
+              "GCC_SYMBOLS_PRIVATE_EXTERN": "YES",
+              "OTHER_LDFLAGS": [
+                "-Wl,-dead_strip_dylibs"
+              ]
+            }
           }
         ],
         [
@@ -90,15 +103,8 @@
                 "OS=='mac'",
                 {
                   "xcode_settings": {
-                    "MACOSX_DEPLOYMENT_TARGET": "<(macos_target)",
-                    "GCC_C_LANGUAGE_STANDARD": "c99",
-                    "GCC_OPTIMIZATION_LEVEL": "3",
-                    "GCC_SYMBOLS_PRIVATE_EXTERN": "YES",
                     "OTHER_CFLAGS": [
                       "-g",
-                      "-O3",
-                      "-std=c99",
-                      "-fvisibility=hidden",
                       "-pedantic",
                       "-Wall",
                       "-Wextra",
@@ -110,8 +116,7 @@
                     ],
                     "OTHER_LDFLAGS": [
                       "-fsanitize=address",
-                      "-fsanitize=undefined",
-                      "-Wl,-dead_strip_dylibs"
+                      "-fsanitize=undefined"
                     ]
                   }
                 }
@@ -154,33 +159,23 @@
                 "OS=='mac'",
                 {
                   "xcode_settings": {
-                    "MACOSX_DEPLOYMENT_TARGET": "<(macos_target)",
-                    "GCC_C_LANGUAGE_STANDARD": "c99",
-                    "GCC_OPTIMIZATION_LEVEL": "3",
-                    "GCC_SYMBOLS_PRIVATE_EXTERN": "YES",
                     "OTHER_CFLAGS": [
-                      "-O3",
-                      "-std=c99",
-                      "-fvisibility=hidden",
                       "-flto"
                     ],
                     "OTHER_LDFLAGS": [
-                      "-flto",
-                      "-Wl,-dead_strip_dylibs"
+                      "-flto"
                     ]
                   }
                 }
               ],
               [
-                "OS=='win' and use_clang_cl=='yes'",
+                "OS=='win'",
                 {
                   "msvs_settings": {
                     "VCCLCompilerTool": {
                       "Optimization": 2,
                       "RuntimeLibrary": 0,
-                      "WholeProgramOptimization": "false",
                       "AdditionalOptions": [
-                        "/clang:-O3",
                         "/Brepro"
                       ],
                       "AdditionalOptions!": [
@@ -188,7 +183,6 @@
                       ]
                     },
                     "VCLinkerTool": {
-                      "LinkTimeCodeGeneration": 0,
                       "GenerateDebugInformation": "false",
                       "AdditionalOptions": [
                         "/Brepro"
@@ -197,39 +191,41 @@
                         "-fprofile-use=$(SolutionDir)node.profdata"
                       ]
                     }
-                  }
-                }
-              ],
-              [
-                "OS=='win' and use_clang_cl!='yes'",
-                {
-                  "msvs_settings": {
-                    "VCCLCompilerTool": {
-                      "Optimization": 2,
-                      "EnableIntrinsicFunctions": "true",
-                      "FavorSizeOrSpeed": 1,
-                      "InlineFunctionExpansion": 2,
-                      "RuntimeLibrary": 0,
-                      "WholeProgramOptimization": "true",
-                      "AdditionalOptions": [
-                        "/Ob3",
-                        "/Brepro"
-                      ],
-                      "AdditionalOptions!": [
-                        "-fprofile-use=$(SolutionDir)node.profdata"
-                      ]
-                    },
-                    "VCLinkerTool": {
-                      "LinkTimeCodeGeneration": 1,
-                      "GenerateDebugInformation": "false",
-                      "AdditionalOptions": [
-                        "/Brepro"
-                      ],
-                      "AdditionalOptions!": [
-                        "-fprofile-use=$(SolutionDir)node.profdata"
-                      ]
-                    }
-                  }
+                  },
+                  "conditions": [
+                    [
+                      "use_clang_cl=='yes'",
+                      {
+                        "msvs_settings": {
+                          "VCCLCompilerTool": {
+                            "WholeProgramOptimization": "false",
+                            "AdditionalOptions": [
+                              "/clang:-O3"
+                            ]
+                          },
+                          "VCLinkerTool": {
+                            "LinkTimeCodeGeneration": 0
+                          }
+                        }
+                      },
+                      {
+                        "msvs_settings": {
+                          "VCCLCompilerTool": {
+                            "EnableIntrinsicFunctions": "true",
+                            "FavorSizeOrSpeed": 1,
+                            "InlineFunctionExpansion": 2,
+                            "WholeProgramOptimization": "true",
+                            "AdditionalOptions": [
+                              "/Ob3"
+                            ]
+                          },
+                          "VCLinkerTool": {
+                            "LinkTimeCodeGeneration": 1
+                          }
+                        }
+                      }
+                    ]
+                  ]
                 }
               ]
             ]

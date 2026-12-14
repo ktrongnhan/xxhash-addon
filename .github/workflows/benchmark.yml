@@ -28,48 +28,24 @@ jobs:
   # ─── Stage 2a: Benchmark native platforms × supported Node versions ───
   benchmark-native:
     needs: [build-prebuilds]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Linux x64 glibc (Node 18, 20, 22, 24, 26)
-          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 18 }
-          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 20 }
-          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 22 }
-          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 24 }
-          - { runner: ubuntu-latest, platform: linux-x64-glibc, node_version: 26 }
-          # Linux arm64 glibc (Node 18, 20, 22, 24, 26)
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 18 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 20 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 22 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 24 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc, node_version: 26 }
-          # macOS arm64 (Node 18, 20, 22, 24, 26)
-          - { runner: macos-latest, platform: darwin-arm64, node_version: 18 }
-          - { runner: macos-latest, platform: darwin-arm64, node_version: 20 }
-          - { runner: macos-latest, platform: darwin-arm64, node_version: 22 }
-          - { runner: macos-latest, platform: darwin-arm64, node_version: 24 }
-          - { runner: macos-latest, platform: darwin-arm64, node_version: 26 }
-          # macOS x64 (Node 18, 20, 22, 24, 26)
-          - { runner: macos-15-intel, platform: darwin-x64, node_version: 18 }
-          - { runner: macos-15-intel, platform: darwin-x64, node_version: 20 }
-          - { runner: macos-15-intel, platform: darwin-x64, node_version: 22 }
-          - { runner: macos-15-intel, platform: darwin-x64, node_version: 24 }
-          - { runner: macos-15-intel, platform: darwin-x64, node_version: 26 }
-          # Windows x64 (Node 18, 20, 22, 24, 26)
-          - { runner: windows-latest, platform: win32-x64, node_version: 18 }
-          - { runner: windows-latest, platform: win32-x64, node_version: 20 }
-          - { runner: windows-latest, platform: win32-x64, node_version: 22 }
-          - { runner: windows-latest, platform: win32-x64, node_version: 24 }
-          - { runner: windows-latest, platform: win32-x64, node_version: 26 }
-          # Windows arm64 (Node 20, 22, 24, 26 — official Node.js win-arm64 starts at v20)
-          - { runner: windows-11-arm, platform: win32-arm64, node_version: 20 }
-          - { runner: windows-11-arm, platform: win32-arm64, node_version: 22 }
-          - { runner: windows-11-arm, platform: win32-arm64, node_version: 24 }
-          - { runner: windows-11-arm, platform: win32-arm64, node_version: 26 }
-    name: Bench ${{ matrix.platform }} Node ${{ matrix.node_version }}
+        target:
+          - { runner: ubuntu-latest, platform: linux-x64-glibc }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-glibc }
+          - { runner: macos-latest, platform: darwin-arm64 }
+          - { runner: macos-15-intel, platform: darwin-x64 }
+          - { runner: windows-latest, platform: win32-x64 }
+          - { runner: windows-11-arm, platform: win32-arm64 }
+        node_version: [18, 20, 22, 24, 26]
+        exclude:
+          # Official Node.js win-arm64 binaries start at v20
+          - target: { runner: windows-11-arm, platform: win32-arm64 }
+            node_version: 18
+    name: Bench ${{ matrix.target.platform }} Node ${{ matrix.node_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -77,7 +53,7 @@ jobs:
           node-version: ${{ matrix.node_version }}
       - uses: actions/download-artifact@v4
         with:
-          name: prebuild-${{ matrix.platform }}
+          name: prebuild-${{ matrix.target.platform }}
       - name: Install runtime dependency & published baseline
         shell: bash
         env:
@@ -91,43 +67,36 @@ jobs:
       - name: Run benchmark
         shell: bash
         run: |
-          COMPILER=$(tr -d '\r\n' < "build-meta/compiler-${{ matrix.platform }}.txt")
-          BENCHMARK_PLATFORM="${{ matrix.platform }}" \
+          COMPILER=$(tr -d '\r\n' < "build-meta/compiler-${{ matrix.target.platform }}.txt")
+          BENCHMARK_PLATFORM="${{ matrix.target.platform }}" \
           BENCHMARK_COMPILER="$COMPILER" \
           BENCHMARK_BASELINE_DIR="$RUNNER_TEMP/baseline" \
           BENCHMARK_OUTPUT="benchmark-results.json" \
             node --expose-gc benchmark.js
       - uses: actions/upload-artifact@v4
         with:
-          name: bench-result-${{ matrix.platform }}-node${{ matrix.node_version }}
+          name: bench-result-${{ matrix.target.platform }}-node${{ matrix.node_version }}
           path: benchmark-results.json
           retention-days: 90
 
   # ─── Stage 2b: Benchmark Linux musl (Alpine) × supported Node versions ───
   benchmark-musl:
     needs: [build-prebuilds]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 18 }
-          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 20 }
-          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 22 }
-          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 24 }
-          - { runner: ubuntu-latest, platform: linux-x64-musl, node_version: 26 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 18 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 20 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 22 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 24 }
-          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl, node_version: 26 }
-    name: Bench ${{ matrix.platform }} Node ${{ matrix.node_version }}
+        target:
+          - { runner: ubuntu-latest, platform: linux-x64-musl }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64-musl }
+        node_version: [18, 20, 22, 24, 26]
+    name: Bench ${{ matrix.target.platform }} Node ${{ matrix.node_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: prebuild-${{ matrix.platform }}
+          name: prebuild-${{ matrix.target.platform }}
       - name: Run benchmark inside Alpine container
         env:
           BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
@@ -138,8 +107,8 @@ jobs:
             mkdir -p /tmp/baseline
             npm install --no-save --no-audit --no-fund --prefix /tmp/baseline "xxhash-addon@${BASELINE_VERSION}"
             node -e "require(\"./xxhash-addon\"); require(\"/tmp/baseline/node_modules/xxhash-addon\");"
-            COMPILER=$(tr -d "\r\n" < "build-meta/compiler-${{ matrix.platform }}.txt")
-            BENCHMARK_PLATFORM="${{ matrix.platform }}" \
+            COMPILER=$(tr -d "\r\n" < "build-meta/compiler-${{ matrix.target.platform }}.txt")
+            BENCHMARK_PLATFORM="${{ matrix.target.platform }}" \
             BENCHMARK_COMPILER="$COMPILER" \
             BENCHMARK_BASELINE_DIR="/tmp/baseline" \
             BENCHMARK_OUTPUT="benchmark-results.json" \
@@ -147,7 +116,7 @@ jobs:
           '
       - uses: actions/upload-artifact@v4
         with:
-          name: bench-result-${{ matrix.platform }}-node${{ matrix.node_version }}
+          name: bench-result-${{ matrix.target.platform }}-node${{ matrix.node_version }}
           path: benchmark-results.json
           retention-days: 90
 

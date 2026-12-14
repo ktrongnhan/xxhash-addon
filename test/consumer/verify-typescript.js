@@ -4,14 +4,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { run, binPath, cleanNpmEnv, createRecorder } = require('./_helpers');
 
 function parseArgs(argv) {
-  const opts = {
-    tarball: null,
-    tsVersion: '5',
-    runLinters: false
-  };
+  const opts = { tarball: null, tsVersion: '5', runLinters: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--tarball') opts.tarball = path.resolve(argv[++i]);
@@ -25,20 +21,19 @@ function parseArgs(argv) {
   return opts;
 }
 
-function run(cmd, args, cwd, env) {
-  const isWin = process.platform === 'win32';
-  return spawnSync(cmd, args, {
-    cwd,
-    env,
-    encoding: 'utf8',
-    shell: isWin && (!path.isAbsolute(cmd) || /\.(cmd|bat)$/i.test(cmd)),
-    stdio: 'pipe'
-  });
-}
-
-function binPath(dir, name) {
-  const ext = process.platform === 'win32' ? '.cmd' : '';
-  return path.join(dir, 'node_modules', '.bin', name + ext);
+function makeTsConfig(files, compilerOptions = {}) {
+  return {
+    compilerOptions: {
+      target: 'es2022',
+      module: 'nodenext',
+      moduleResolution: 'nodenext',
+      types: ['node'],
+      strict: true,
+      skipLibCheck: false,
+      ...compilerOptions
+    },
+    files
+  };
 }
 
 // Named imports + full v2.2 API typing check
@@ -188,23 +183,8 @@ void [bad32, bad3, badLen];
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), `xxhash-ts-${opts.tsVersion}-`));
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (/^npm_config_/i.test(key)) delete env[key];
-  }
-
-  const failures = [];
-  const passes = [];
-
-  function record(name, ok, detail = '') {
-    if (ok) {
-      passes.push(name);
-      console.log(`  PASS: ${name}`);
-    } else {
-      failures.push({ name, detail });
-      console.error(`  FAIL: ${name}\n${detail}`);
-    }
-  }
+  const env = cleanNpmEnv();
+  const { passes, failures, record } = createRecorder();
 
   try {
     // 1. Setup main TS workspace with xxhash-addon + typescript + @types/node
@@ -216,9 +196,8 @@ function main() {
 
     const tsSpec = opts.tsVersion === '5' ? 'typescript@5' : `typescript@${opts.tsVersion}`;
     const installDeps = [`./${path.basename(tgzCopy)}`, tsSpec, '@types/node'];
-    if (opts.runLinters) {
-      installDeps.push('@arethetypeswrong/cli', 'publint');
-    }
+    if (opts.runLinters) installDeps.push('@arethetypeswrong/cli', 'publint');
+
     console.log(`Installing ${installDeps.join(' ')}...`);
     const inst = run('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', ...installDeps], ws, env);
     if (inst.status !== 0) {
@@ -226,23 +205,19 @@ function main() {
     }
 
     const tsc = binPath(ws, 'tsc');
-    const ver = run(tsc, ['--version'], ws, env);
-    const verText = (ver.stdout || '').trim();
+    const verText = (run(tsc, ['--version'], ws, env).stdout || '').trim();
     console.log(`TypeScript version: ${verText}`);
     const majorMatch = verText.match(/Version\s+(\d+)/i);
     const tsMajor = majorMatch ? Number(majorMatch[1]) : 5;
 
-    // Helper to create a subproject inside ws/cases/<id> sharing ws/node_modules
-    function runCase(name, { pkgJson, tsconfig, files, runCompiled = [] }) {
+    function runCase(name, { pkgJson, compilerOptions, files, runCompiled = [] }) {
       const dir = path.join(ws, 'cases', name.replace(/[^a-zA-Z0-9_-]/g, '_'));
       fs.mkdirSync(dir, { recursive: true });
-      if (pkgJson) {
-        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkgJson, null, 2));
-      }
+      if (pkgJson) fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkgJson, null, 2));
       for (const [rel, content] of Object.entries(files)) {
         fs.writeFileSync(path.join(dir, rel), content);
       }
-      fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(tsconfig, null, 2));
+      fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify(makeTsConfig(Object.keys(files), compilerOptions), null, 2));
 
       const res = run(tsc, ['-p', dir], dir, env);
       if (res.status !== 0) {
@@ -262,19 +237,7 @@ function main() {
     // Case 1a: nodenext ESM named imports + strict + verbatimModuleSyntax + exactOptionalPropertyTypes + types: ['node']
     runCase('nodenext-esm-named-strict', {
       pkgJson: { type: 'module' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'nodenext',
-          moduleResolution: 'nodenext',
-          strict: true,
-          verbatimModuleSyntax: true,
-          exactOptionalPropertyTypes: true,
-          types: ['node'],
-          skipLibCheck: false
-        },
-        files: ['named.ts']
-      },
+      compilerOptions: { verbatimModuleSyntax: true, exactOptionalPropertyTypes: true },
       files: { 'named.ts': TS_NAMED_BODY },
       runCompiled: ['named.js']
     });
@@ -282,19 +245,7 @@ function main() {
     // Case 1b: types: [] with consumer-side /// <reference types="node" /> resolves DigestBuffer to Buffer
     runCase('nodenext-esm-types-empty-with-node-ref', {
       pkgJson: { type: 'module' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'nodenext',
-          moduleResolution: 'nodenext',
-          strict: true,
-          verbatimModuleSyntax: true,
-          exactOptionalPropertyTypes: true,
-          types: [],
-          skipLibCheck: false
-        },
-        files: ['with-buffer.ts']
-      },
+      compilerOptions: { verbatimModuleSyntax: true, exactOptionalPropertyTypes: true, types: [] },
       files: {
         'with-buffer.ts': [
           '/// <reference types="node" />',
@@ -311,20 +262,7 @@ function main() {
     // Case 1c: types: [] without importing node:buffer falls back cleanly to Uint8Array without leaking Node globals
     runCase('nodenext-esm-types-empty-no-node-globals', {
       pkgJson: { type: 'module' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          lib: ['ES2022'],
-          module: 'nodenext',
-          moduleResolution: 'nodenext',
-          strict: true,
-          verbatimModuleSyntax: true,
-          exactOptionalPropertyTypes: true,
-          types: [],
-          skipLibCheck: false
-        },
-        files: ['no-globals.ts']
-      },
+      compilerOptions: { lib: ['ES2022'], verbatimModuleSyntax: true, exactOptionalPropertyTypes: true, types: [] },
       files: {
         'no-globals.ts': [
           "import { XXHash3, type DigestBuffer } from 'xxhash-addon';",
@@ -340,17 +278,6 @@ function main() {
     // Case 2: nodenext ESM all import styles (default + combined + named + namespace + dynamic)
     runCase('nodenext-esm-all-import-styles', {
       pkgJson: { type: 'module' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'nodenext',
-          moduleResolution: 'nodenext',
-          types: ['node'],
-          strict: true,
-          skipLibCheck: false
-        },
-        files: ['all-styles.ts']
-      },
       files: { 'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM },
       runCompiled: ['all-styles.js']
     });
@@ -358,23 +285,8 @@ function main() {
     // Case 3: nodenext CJS named + default + import = require() with esModuleInterop: true
     runCase('nodenext-cjs-interop-true', {
       pkgJson: { type: 'commonjs' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'nodenext',
-          moduleResolution: 'nodenext',
-          types: ['node'],
-          esModuleInterop: true,
-          strict: true,
-          skipLibCheck: false
-        },
-        files: ['named.cts', 'all-styles.cts', 'equals-req.cts']
-      },
-      files: {
-        'named.cts': TS_NAMED_BODY,
-        'all-styles.cts': TS_ALL_IMPORT_STYLES_ESM,
-        'equals-req.cts': TS_CJS_EQUALS_REQUIRE
-      },
+      compilerOptions: { esModuleInterop: true },
+      files: { 'named.cts': TS_NAMED_BODY, 'all-styles.cts': TS_ALL_IMPORT_STYLES_ESM, 'equals-req.cts': TS_CJS_EQUALS_REQUIRE },
       runCompiled: ['named.cjs', 'all-styles.cjs', 'equals-req.cjs']
     });
 
@@ -382,91 +294,32 @@ function main() {
     if (tsMajor < 7) {
       runCase('nodenext-cjs-interop-false', {
         pkgJson: { type: 'commonjs' },
-        tsconfig: {
-          compilerOptions: {
-            target: 'es2022',
-            module: 'nodenext',
-            moduleResolution: 'nodenext',
-            types: ['node'],
-            esModuleInterop: false,
-            strict: true,
-            skipLibCheck: false
-          },
-          files: ['named.cts', 'equals-req.cts']
-        },
-        files: {
-          'named.cts': TS_NAMED_BODY,
-          'equals-req.cts': TS_CJS_EQUALS_REQUIRE
-        },
+        compilerOptions: { esModuleInterop: false },
+        files: { 'named.cts': TS_NAMED_BODY, 'equals-req.cts': TS_CJS_EQUALS_REQUIRE },
         runCompiled: ['named.cjs', 'equals-req.cjs']
       });
     }
 
     // Case 5: node16 (.mts + .cts)
     runCase('node16-mts-cts', {
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'node16',
-          moduleResolution: 'node16',
-          types: ['node'],
-          strict: true,
-          skipLibCheck: false
-        },
-        files: ['named.mts', 'named.cts', 'all-styles.mts']
-      },
-      files: {
-        'named.mts': TS_NAMED_BODY,
-        'named.cts': TS_NAMED_BODY,
-        'all-styles.mts': TS_ALL_IMPORT_STYLES_ESM
-      },
+      compilerOptions: { module: 'node16', moduleResolution: 'node16' },
+      files: { 'named.mts': TS_NAMED_BODY, 'named.cts': TS_NAMED_BODY, 'all-styles.mts': TS_ALL_IMPORT_STYLES_ESM },
       runCompiled: ['named.mjs', 'named.cjs', 'all-styles.mjs']
     });
 
     // Case 6: bundler resolution with esModuleInterop: true (Vite / Next.js / Bun / esbuild default)
     runCase('bundler-interop-true', {
       pkgJson: { type: 'module' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'esnext',
-          moduleResolution: 'bundler',
-          types: ['node'],
-          esModuleInterop: true,
-          verbatimModuleSyntax: true,
-          strict: true,
-          noEmit: true,
-          skipLibCheck: false
-        },
-        files: ['named.ts', 'all-styles.ts']
-      },
-      files: {
-        'named.ts': TS_NAMED_BODY,
-        'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM
-      }
+      compilerOptions: { module: 'esnext', moduleResolution: 'bundler', esModuleInterop: true, verbatimModuleSyntax: true, noEmit: true },
+      files: { 'named.ts': TS_NAMED_BODY, 'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM }
     });
 
     // Case 7: bundler resolution with esModuleInterop: false (TS 5.x; removed in TS 7+)
     if (tsMajor < 7) {
       runCase('bundler-interop-false', {
         pkgJson: { type: 'module' },
-        tsconfig: {
-          compilerOptions: {
-            target: 'es2022',
-            module: 'esnext',
-            moduleResolution: 'bundler',
-            types: ['node'],
-            esModuleInterop: false,
-            strict: true,
-            noEmit: true,
-            skipLibCheck: false
-          },
-          files: ['named.ts', 'all-styles.ts']
-        },
-        files: {
-          'named.ts': TS_NAMED_BODY,
-          'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM
-        }
+        compilerOptions: { module: 'esnext', moduleResolution: 'bundler', esModuleInterop: false, noEmit: true },
+        files: { 'named.ts': TS_NAMED_BODY, 'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM }
       });
     }
 
@@ -474,44 +327,15 @@ function main() {
     if (tsMajor < 7) {
       runCase('commonjs-node10-interop-true', {
         pkgJson: { type: 'commonjs' },
-        tsconfig: {
-          compilerOptions: {
-            target: 'es2022',
-            module: 'commonjs',
-            moduleResolution: 'node',
-            types: ['node'],
-            esModuleInterop: true,
-            strict: true,
-            skipLibCheck: false
-          },
-          files: ['named.ts', 'all-styles.ts', 'equals-req.ts']
-        },
-        files: {
-          'named.ts': TS_NAMED_BODY,
-          'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM,
-          'equals-req.ts': TS_CJS_EQUALS_REQUIRE
-        },
+        compilerOptions: { module: 'commonjs', moduleResolution: 'node', esModuleInterop: true },
+        files: { 'named.ts': TS_NAMED_BODY, 'all-styles.ts': TS_ALL_IMPORT_STYLES_ESM, 'equals-req.ts': TS_CJS_EQUALS_REQUIRE },
         runCompiled: ['named.js', 'all-styles.js', 'equals-req.js']
       });
 
       runCase('commonjs-node10-interop-false', {
         pkgJson: { type: 'commonjs' },
-        tsconfig: {
-          compilerOptions: {
-            target: 'es2022',
-            module: 'commonjs',
-            moduleResolution: 'node',
-            types: ['node'],
-            esModuleInterop: false,
-            strict: true,
-            skipLibCheck: false
-          },
-          files: ['named.ts', 'equals-req.ts']
-        },
-        files: {
-          'named.ts': TS_NAMED_BODY,
-          'equals-req.ts': TS_CJS_EQUALS_REQUIRE
-        },
+        compilerOptions: { module: 'commonjs', moduleResolution: 'node', esModuleInterop: false },
+        files: { 'named.ts': TS_NAMED_BODY, 'equals-req.ts': TS_CJS_EQUALS_REQUIRE },
         runCompiled: ['named.js', 'equals-req.js']
       });
     }
@@ -519,18 +343,7 @@ function main() {
     // Case 10: Negative type tests (@ts-expect-error)
     runCase('negative-type-tests', {
       pkgJson: { type: 'module' },
-      tsconfig: {
-        compilerOptions: {
-          target: 'es2022',
-          module: 'nodenext',
-          moduleResolution: 'nodenext',
-          types: ['node'],
-          strict: true,
-          noEmit: true,
-          skipLibCheck: false
-        },
-        files: ['negative.ts']
-      },
+      compilerOptions: { noEmit: true },
       files: { 'negative.ts': TS_NEGATIVE }
     });
 
@@ -566,22 +379,9 @@ function main() {
             'void [d, d2, i32, i64, hex, dh, p1, p2, checkStreams];'
           ].join('\n') + '\n'
         );
-        fs.writeFileSync(
-          path.join(noNodeTypesDir, 'tsconfig.json'),
-          JSON.stringify({
-            compilerOptions: {
-              target: 'es2022',
-              lib: ['ES2022'],
-              module: 'nodenext',
-              moduleResolution: 'nodenext',
-              strict: true,
-              exactOptionalPropertyTypes: true,
-              noEmit: true,
-              skipLibCheck: false
-            },
-            files: ['use.ts']
-          }, null, 2)
-        );
+        const cfg = makeTsConfig(['use.ts'], { lib: ['ES2022'], exactOptionalPropertyTypes: true, noEmit: true });
+        delete cfg.compilerOptions.types;
+        fs.writeFileSync(path.join(noNodeTypesDir, 'tsconfig.json'), JSON.stringify(cfg, null, 2));
         const res = run(binPath(noNodeTypesDir, 'tsc'), ['-p', noNodeTypesDir], noNodeTypesDir, env);
         record('without-types-node', res.status === 0, `${res.stdout}\n${res.stderr}`);
       }

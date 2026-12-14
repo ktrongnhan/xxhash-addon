@@ -14,7 +14,7 @@ on:
         type: boolean
         default: true
       run_oracle:
-        description: 'Run upstream xxHash C oracle & xxhsum CLI verification during prebuild jobs'
+        description: 'Run upstream xxHash C oracle verification during prebuild jobs (plus xxhsum CLI on linux-x64-glibc)'
         required: false
         type: boolean
         default: true
@@ -23,6 +23,10 @@ on:
         required: false
         type: boolean
         default: false
+    outputs:
+      packed:
+        description: 'true when pack-tarballs successfully uploaded test-tarballs'
+        value: ${{ jobs.pack-tarballs.outputs.packed }}
 
 jobs:
   # ─── Linux glibc prebuilds (manylinux_2_28, Clang + LLD) ───────────
@@ -36,10 +40,12 @@ jobs:
             arch: x64
             platform: linux-x64-glibc
             image: quay.io/pypa/manylinux_2_28_x86_64
+            oracle_args: ''
           - runner: ubuntu-24.04-arm
             arch: arm64
             platform: linux-arm64-glibc
             image: quay.io/pypa/manylinux_2_28_aarch64
+            oracle_args: '--skip-xxhsum'
     name: Prebuild ${{ matrix.platform }} (manylinux_2_28)
     steps:
       - uses: actions/checkout@v4
@@ -55,8 +61,9 @@ jobs:
         id: build
         env:
           RUN_ORACLE: ${{ inputs.run_oracle }}
+          ORACLE_ARGS: ${{ matrix.oracle_args }}
         run: |
-          docker run --rm -e RUN_ORACLE -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
+          docker run --rm -e RUN_ORACLE -e ORACLE_ARGS -v "${{ github.workspace }}:/work" -w /work "${{ matrix.image }}" bash -euo pipefail -c '
             dnf install -y clang lld
             mkdir -p build-meta "prebuilds/linux-${{ matrix.arch }}"
             clang --version | head -1 > "build-meta/compiler-${{ matrix.platform }}.txt"
@@ -77,8 +84,8 @@ jobs:
 
             STATUS=0
             if [ "$RUN_ORACLE" = "true" ]; then
-              echo "=== Upstream xxHash C oracle & xxhsum CLI ==="
-              ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+              echo "=== Upstream xxHash C oracle ($ORACLE_ARGS) ==="
+              ORACLE_CC=clang node test/oracle/verify-oracle.js $ORACLE_ARGS || STATUS=1
             fi
             echo "=== Unit test suite ==="
             npm test || STATUS=1
@@ -138,8 +145,8 @@ jobs:
 
             STATUS=0
             if [ "$RUN_ORACLE" = "true" ]; then
-              echo "=== Upstream xxHash C oracle & xxhsum CLI ==="
-              ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
+              echo "=== Upstream xxHash C oracle ==="
+              ORACLE_CC=clang node test/oracle/verify-oracle.js --skip-xxhsum || STATUS=1
             fi
             echo "=== Unit test suite ==="
             npm test || STATUS=1
@@ -288,9 +295,9 @@ jobs:
             build-meta/compiler-${{ matrix.platform }}.txt
           retention-days: 7
 
-      - name: Verify against upstream xxHash C oracle & xxhsum CLI
+      - name: Verify against upstream xxHash C oracle
         if: ${{ !cancelled() && inputs.run_oracle && steps.build.outcome == 'success' }}
-        run: node test/oracle/verify-oracle.js
+        run: node test/oracle/verify-oracle.js --skip-xxhsum
 
       - name: Run unit tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -302,6 +309,8 @@ jobs:
     if: ${{ inputs.pack_tarballs && !cancelled() && (inputs.fail_fast == false || (needs.prebuild-linux-glibc.result == 'success' && needs.prebuild-linux-musl.result == 'success' && needs.prebuild-darwin-win32.result == 'success')) }}
     runs-on: ubuntu-latest
     name: Assemble & audit tarballs
+    outputs:
+      packed: ${{ steps.mark-packed.outputs.packed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -364,3 +373,7 @@ jobs:
           name: test-tarballs
           path: out-test/*.tgz
           retention-days: 7
+
+      - name: Mark tarballs packed
+        id: mark-packed
+        run: echo "packed=true" >> "$GITHUB_OUTPUT"
