@@ -122,12 +122,6 @@ function parseSeed64(seed) {
   throw new TypeError('Seed must be a 4- or 8-byte binary buffer, non-negative safe integer, or 64-bit BigInt');
 }
 
-function cloneBytes(u8) {
-  const copy = new Uint8Array(u8.byteLength);
-  copy.set(u8);
-  return copy;
-}
-
 function copySecret(secret) {
   const u8 = toByteView(secret);
   if (u8 === null) {
@@ -136,7 +130,9 @@ function copySecret(secret) {
   if (u8.byteLength < XXH3_SECRET_SIZE_MIN) {
     throw new RangeError('Secret must be >= 136 bytes');
   }
-  return cloneBytes(u8);
+  const copy = new Uint8Array(u8.byteLength);
+  copy.set(u8);
+  return copy;
 }
 
 const MODE_DEFAULT = 0;
@@ -166,7 +162,9 @@ function parseXXH3CtorArg(seedOrSecret) {
       return { mode: s === 0n ? MODE_DEFAULT : MODE_SEED, seed: s, secret: null };
     }
     if (u8.byteLength >= XXH3_SECRET_SIZE_MIN) {
-      return { mode: MODE_SECRET, seed: 0n, secret: cloneBytes(u8) };
+      const copy = new Uint8Array(u8.byteLength);
+      copy.set(u8);
+      return { mode: MODE_SECRET, seed: 0n, secret: copy };
     }
     throw new RangeError('Secret must be >= 136 bytes');
   }
@@ -306,217 +304,308 @@ function consumeStream(hasher, stream) {
   );
 }
 
-// ── Shared bound-facade builder ──
+// ══════════════════════════════════════════════════════════════════════
+// XXHash32
+// ══════════════════════════════════════════════════════════════════════
 
-function makeBoundFacade(width, hash, hashInt, hashHex, createHasher) {
-  return {
-    byteLength: width,
-    hash,
-    hashInt,
-    hashHex,
-    hashStream(stream) {
-      return consumeStream(createHasher(), stream).then((h) => h.digest());
-    },
-    hashStreamInt(stream) {
-      return consumeStream(createHasher(), stream).then((h) => h.digestInt());
-    },
-    hashStreamHex(stream) {
-      return consumeStream(createHasher(), stream).then((h) => h.digestHex());
-    },
-    createHasher
-  };
-}
+const {
+  xxh32HashInt, xxh32HashHex, xxh32HashBuf,
+  xxh32HashSeedInt, xxh32HashSeedHex, xxh32HashSeedBuf,
+  xxh32StateReset, xxh32StateUpdate,
+  xxh32StateDigestInt, xxh32StateDigestHex, xxh32StateDigestBuf, xxh32StateClone
+} = binding;
 
-function makeDefaultFacade(Cls) {
-  return Object.freeze({
-    byteLength: Cls.byteLength,
-    hash: Cls.hash,
-    hashInt: Cls.hashInt,
-    hashHex: Cls.hashHex,
-    hashStream: Cls.hashStream,
-    hashStreamInt: Cls.hashStreamInt,
-    hashStreamHex: Cls.hashStreamHex,
-    createHasher() {
-      return new Cls();
+class XXHash32 {
+  #state;
+  #seed;
+
+  constructor(seed) {
+    if (seed === INTERNAL_INIT) {
+      this.#state = arguments[1];
+      this.#seed = arguments[2];
+      return;
     }
-  });
-}
+    const s = parseSeed32(seed);
+    const state = new ArrayBuffer(STATE_SIZE_32);
+    xxh32StateReset(state, s);
+    this.#state = state;
+    this.#seed = s;
+  }
 
-// ══════════════════════════════════════════════════════════════════════
-// Classic Hasher Factory (XXHash32 & XXHash64)
-// ══════════════════════════════════════════════════════════════════════
+  get byteLength() {
+    return 4;
+  }
 
-function createClassicHasher({ name, width, stateSize, parseSeed, zeroSeed, ops }) {
-  const {
-    hashInt, hashHex, hashBuf,
-    hashSeedInt, hashSeedHex, hashSeedBuf,
-    stateReset, stateUpdate,
-    stateDigestInt, stateDigestHex, stateDigestBuf, stateClone
-  } = ops;
+  update(input) {
+    xxh32StateUpdate(this.#state, normalizeInput(input));
+    return this;
+  }
 
-  class ClassicHasher {
-    #state;
-    #seed;
+  digest() {
+    const buf = Buffer.allocUnsafe(4);
+    xxh32StateDigestBuf(this.#state, buf);
+    return buf;
+  }
 
-    constructor(seed) {
-      if (seed === INTERNAL_INIT) {
-        this.#state = arguments[1];
-        this.#seed = arguments[2];
-        return;
+  digestInt() {
+    return xxh32StateDigestInt(this.#state);
+  }
+
+  digestHex() {
+    return xxh32StateDigestHex(this.#state);
+  }
+
+  reset() {
+    xxh32StateReset(this.#state, this.#seed);
+    return this;
+  }
+
+  clone() {
+    const nextState = new ArrayBuffer(STATE_SIZE_32);
+    xxh32StateClone(this.#state, nextState);
+    return new XXHash32(INTERNAL_INIT, nextState, this.#seed);
+  }
+
+  static get byteLength() {
+    return 4;
+  }
+
+  static hash(input) {
+    const buf = Buffer.allocUnsafe(4);
+    xxh32HashBuf(normalizeInput(input), buf);
+    return buf;
+  }
+
+  static hashInt(input) {
+    return xxh32HashInt(normalizeInput(input));
+  }
+
+  static hashHex(input) {
+    return xxh32HashHex(normalizeInput(input));
+  }
+
+  static hashStream(stream) {
+    return consumeStream(new XXHash32(), stream).then((h) => h.digest());
+  }
+
+  static hashStreamInt(stream) {
+    return consumeStream(new XXHash32(), stream).then((h) => h.digestInt());
+  }
+
+  static hashStreamHex(stream) {
+    return consumeStream(new XXHash32(), stream).then((h) => h.digestHex());
+  }
+
+  static createHasher(seed) {
+    return new XXHash32(seed);
+  }
+
+  static withSeed(seed) {
+    const s = parseSeed32(seed);
+    if (s === 0) return XXH32_SEED0;
+    return {
+      byteLength: 4,
+      hash(input) {
+        const buf = Buffer.allocUnsafe(4);
+        xxh32HashSeedBuf(normalizeInput(input), s, buf);
+        return buf;
+      },
+      hashInt(input) {
+        return xxh32HashSeedInt(normalizeInput(input), s);
+      },
+      hashHex(input) {
+        return xxh32HashSeedHex(normalizeInput(input), s);
+      },
+      hashStream(stream) {
+        return consumeStream(new XXHash32(s), stream).then((h) => h.digest());
+      },
+      hashStreamInt(stream) {
+        return consumeStream(new XXHash32(s), stream).then((h) => h.digestInt());
+      },
+      hashStreamHex(stream) {
+        return consumeStream(new XXHash32(s), stream).then((h) => h.digestHex());
+      },
+      createHasher() {
+        return new XXHash32(s);
       }
-      const s = parseSeed(seed);
-      const state = new ArrayBuffer(stateSize);
-      stateReset(state, s);
-      this.#state = state;
-      this.#seed = s;
-    }
-
-    get byteLength() {
-      return width;
-    }
-
-    update(input) {
-      stateUpdate(this.#state, normalizeInput(input));
-      return this;
-    }
-
-    digest() {
-      const buf = Buffer.allocUnsafe(width);
-      stateDigestBuf(this.#state, buf);
-      return buf;
-    }
-
-    digestInt() {
-      return stateDigestInt(this.#state);
-    }
-
-    digestHex() {
-      return stateDigestHex(this.#state);
-    }
-
-    reset() {
-      stateReset(this.#state, this.#seed);
-      return this;
-    }
-
-    clone() {
-      const nextState = new ArrayBuffer(stateSize);
-      stateClone(this.#state, nextState);
-      return new ClassicHasher(INTERNAL_INIT, nextState, this.#seed);
-    }
-
-    static get byteLength() {
-      return width;
-    }
-
-    static hash(input) {
-      const buf = Buffer.allocUnsafe(width);
-      hashBuf(normalizeInput(input), buf);
-      return buf;
-    }
-
-    static hashInt(input) {
-      return hashInt(normalizeInput(input));
-    }
-
-    static hashHex(input) {
-      return hashHex(normalizeInput(input));
-    }
-
-    static hashStream(stream) {
-      return consumeStream(new ClassicHasher(), stream).then((h) => h.digest());
-    }
-
-    static hashStreamInt(stream) {
-      return consumeStream(new ClassicHasher(), stream).then((h) => h.digestInt());
-    }
-
-    static hashStreamHex(stream) {
-      return consumeStream(new ClassicHasher(), stream).then((h) => h.digestHex());
-    }
-
-    static createHasher(seed) {
-      return new ClassicHasher(seed);
-    }
-
-    static withSeed(seed) {
-      const s = parseSeed(seed);
-      if (s === zeroSeed) return seed0;
-      return makeBoundFacade(
-        width,
-        (input) => {
-          const buf = Buffer.allocUnsafe(width);
-          hashSeedBuf(normalizeInput(input), s, buf);
-          return buf;
-        },
-        (input) => hashSeedInt(normalizeInput(input), s),
-        (input) => hashSeedHex(normalizeInput(input), s),
-        () => new ClassicHasher(s)
-      );
-    }
+    };
   }
-
-  Object.defineProperty(ClassicHasher, 'name', { value: name });
-  const seed0 = makeDefaultFacade(ClassicHasher);
-  return ClassicHasher;
 }
 
-const XXHash32 = createClassicHasher({
-  name: 'XXHash32',
-  width: 4,
-  stateSize: STATE_SIZE_32,
-  parseSeed: parseSeed32,
-  zeroSeed: 0,
-  ops: {
-    hashInt: binding.xxh32HashInt,
-    hashHex: binding.xxh32HashHex,
-    hashBuf: binding.xxh32HashBuf,
-    hashSeedInt: binding.xxh32HashSeedInt,
-    hashSeedHex: binding.xxh32HashSeedHex,
-    hashSeedBuf: binding.xxh32HashSeedBuf,
-    stateReset: binding.xxh32StateReset,
-    stateUpdate: binding.xxh32StateUpdate,
-    stateDigestInt: binding.xxh32StateDigestInt,
-    stateDigestHex: binding.xxh32StateDigestHex,
-    stateDigestBuf: binding.xxh32StateDigestBuf,
-    stateClone: binding.xxh32StateClone
-  }
-});
-
-const XXHash64 = createClassicHasher({
-  name: 'XXHash64',
-  width: 8,
-  stateSize: STATE_SIZE_64,
-  parseSeed: parseSeed64,
-  zeroSeed: 0n,
-  ops: {
-    hashInt: binding.xxh64HashInt,
-    hashHex: binding.xxh64HashHex,
-    hashBuf: binding.xxh64HashBuf,
-    hashSeedInt: binding.xxh64HashSeedInt,
-    hashSeedHex: binding.xxh64HashSeedHex,
-    hashSeedBuf: binding.xxh64HashSeedBuf,
-    stateReset: binding.xxh64StateReset,
-    stateUpdate: binding.xxh64StateUpdate,
-    stateDigestInt: binding.xxh64StateDigestInt,
-    stateDigestHex: binding.xxh64StateDigestHex,
-    stateDigestBuf: binding.xxh64StateDigestBuf,
-    stateClone: binding.xxh64StateClone
+const XXH32_SEED0 = Object.freeze({
+  byteLength: 4,
+  hash: XXHash32.hash,
+  hashInt: XXHash32.hashInt,
+  hashHex: XXHash32.hashHex,
+  hashStream: XXHash32.hashStream,
+  hashStreamInt: XXHash32.hashStreamInt,
+  hashStreamHex: XXHash32.hashStreamHex,
+  createHasher() {
+    return new XXHash32();
   }
 });
 
 // ══════════════════════════════════════════════════════════════════════
-// XXH3 Family Factory (XXHash3 & XXHash128)
+// XXHash64
+// ══════════════════════════════════════════════════════════════════════
+
+const {
+  xxh64HashInt, xxh64HashHex, xxh64HashBuf,
+  xxh64HashSeedInt, xxh64HashSeedHex, xxh64HashSeedBuf,
+  xxh64StateReset, xxh64StateUpdate,
+  xxh64StateDigestInt, xxh64StateDigestHex, xxh64StateDigestBuf, xxh64StateClone
+} = binding;
+
+class XXHash64 {
+  #state;
+  #seed;
+
+  constructor(seed) {
+    if (seed === INTERNAL_INIT) {
+      this.#state = arguments[1];
+      this.#seed = arguments[2];
+      return;
+    }
+    const s = parseSeed64(seed);
+    const state = new ArrayBuffer(STATE_SIZE_64);
+    xxh64StateReset(state, s);
+    this.#state = state;
+    this.#seed = s;
+  }
+
+  get byteLength() {
+    return 8;
+  }
+
+  update(input) {
+    xxh64StateUpdate(this.#state, normalizeInput(input));
+    return this;
+  }
+
+  digest() {
+    const buf = Buffer.allocUnsafe(8);
+    xxh64StateDigestBuf(this.#state, buf);
+    return buf;
+  }
+
+  digestInt() {
+    return xxh64StateDigestInt(this.#state);
+  }
+
+  digestHex() {
+    return xxh64StateDigestHex(this.#state);
+  }
+
+  reset() {
+    xxh64StateReset(this.#state, this.#seed);
+    return this;
+  }
+
+  clone() {
+    const nextState = new ArrayBuffer(STATE_SIZE_64);
+    xxh64StateClone(this.#state, nextState);
+    return new XXHash64(INTERNAL_INIT, nextState, this.#seed);
+  }
+
+  static get byteLength() {
+    return 8;
+  }
+
+  static hash(input) {
+    const buf = Buffer.allocUnsafe(8);
+    xxh64HashBuf(normalizeInput(input), buf);
+    return buf;
+  }
+
+  static hashInt(input) {
+    return xxh64HashInt(normalizeInput(input));
+  }
+
+  static hashHex(input) {
+    return xxh64HashHex(normalizeInput(input));
+  }
+
+  static hashStream(stream) {
+    return consumeStream(new XXHash64(), stream).then((h) => h.digest());
+  }
+
+  static hashStreamInt(stream) {
+    return consumeStream(new XXHash64(), stream).then((h) => h.digestInt());
+  }
+
+  static hashStreamHex(stream) {
+    return consumeStream(new XXHash64(), stream).then((h) => h.digestHex());
+  }
+
+  static createHasher(seed) {
+    return new XXHash64(seed);
+  }
+
+  static withSeed(seed) {
+    const s = parseSeed64(seed);
+    if (s === 0n) return XXH64_SEED0;
+    return {
+      byteLength: 8,
+      hash(input) {
+        const buf = Buffer.allocUnsafe(8);
+        xxh64HashSeedBuf(normalizeInput(input), s, buf);
+        return buf;
+      },
+      hashInt(input) {
+        return xxh64HashSeedInt(normalizeInput(input), s);
+      },
+      hashHex(input) {
+        return xxh64HashSeedHex(normalizeInput(input), s);
+      },
+      hashStream(stream) {
+        return consumeStream(new XXHash64(s), stream).then((h) => h.digest());
+      },
+      hashStreamInt(stream) {
+        return consumeStream(new XXHash64(s), stream).then((h) => h.digestInt());
+      },
+      hashStreamHex(stream) {
+        return consumeStream(new XXHash64(s), stream).then((h) => h.digestHex());
+      },
+      createHasher() {
+        return new XXHash64(s);
+      }
+    };
+  }
+}
+
+const XXH64_SEED0 = Object.freeze({
+  byteLength: 8,
+  hash: XXHash64.hash,
+  hashInt: XXHash64.hashInt,
+  hashHex: XXHash64.hashHex,
+  hashStream: XXHash64.hashStream,
+  hashStreamInt: XXHash64.hashStreamInt,
+  hashStreamHex: XXHash64.hashStreamHex,
+  createHasher() {
+    return new XXHash64();
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════
+// XXHash3 & XXHash128 shared helpers
 // ══════════════════════════════════════════════════════════════════════
 
 const {
   deriveSecretFromSeed,
-  xxh3StateReset,
-  xxh3StateResetSeed,
-  xxh3StateResetSecret,
-  xxh3StateResetSecretAndSeed,
-  xxh3StateClone,
-  xxh3StateUpdate
+  xxh3StateReset, xxh3StateResetSeed, xxh3StateResetSecret,
+  xxh3StateResetSecretAndSeed, xxh3StateClone,
+
+  xxh3HashInt, xxh3HashHex, xxh3HashBuf,
+  xxh3HashSeedInt, xxh3HashSeedHex, xxh3HashSeedBuf,
+  xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf,
+  xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf,
+  xxh3StateUpdate, xxh3StateDigestInt, xxh3StateDigestHex, xxh3StateDigestBuf,
+
+  xxh128HashInt, xxh128HashHex, xxh128HashBuf,
+  xxh128HashSeedInt, xxh128HashSeedHex, xxh128HashSeedBuf,
+  xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf,
+  xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf,
+  xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
 } = binding;
 
 function initXXH3State(state, mode, seed, secret) {
@@ -531,247 +620,435 @@ function initXXH3State(state, mode, seed, secret) {
   }
 }
 
-function createXXH3Hasher({ name, width, ops }) {
-  const {
-    hashInt, hashHex, hashBuf,
-    hashSeedInt, hashSeedHex, hashSeedBuf,
-    hashSecretInt, hashSecretHex, hashSecretBuf,
-    hashSecSeedInt, hashSecSeedHex, hashSecSeedBuf,
-    stateDigestInt, stateDigestHex, stateDigestBuf
-  } = ops;
-
-  class XXH3Hasher {
-    #state;
-    #mode;
-    #seed;
-    #secret;
-
-    constructor(seedOrSecret) {
-      if (seedOrSecret === INTERNAL_INIT) {
-        this.#state = arguments[1];
-        this.#mode = arguments[2];
-        this.#seed = arguments[3];
-        this.#secret = arguments[4];
-        return;
-      }
-      const cfg = parseXXH3CtorArg(seedOrSecret);
-      const state = new ArrayBuffer(STATE_SIZE_3);
-      initXXH3State(state, cfg.mode, cfg.seed, cfg.secret);
-      this.#state = state;
-      this.#mode = cfg.mode;
-      this.#seed = cfg.seed;
-      this.#secret = cfg.secret;
+function makeXXH3WithSeed(
+  Cls, width, seed,
+  fnSeedInt, fnSeedHex, fnSeedBuf,
+  fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf
+) {
+  let derivedSecret = null;
+  function getDerived() {
+    if (derivedSecret === null) {
+      derivedSecret = deriveSecretFromSeed(seed);
     }
-
-    get byteLength() {
-      return width;
-    }
-
-    update(input) {
-      const bin = normalizeInput(input);
-      if (this.#secret === null) {
-        xxh3StateUpdate(this.#state, bin);
-      } else {
-        xxh3StateUpdate(this.#state, bin, this.#secret);
-      }
-      return this;
-    }
-
-    digest() {
-      const buf = Buffer.allocUnsafe(width);
-      if (this.#secret === null) {
-        stateDigestBuf(this.#state, buf);
-      } else {
-        stateDigestBuf(this.#state, buf, this.#secret);
-      }
-      return buf;
-    }
-
-    digestInt() {
-      return this.#secret === null
-        ? stateDigestInt(this.#state)
-        : stateDigestInt(this.#state, this.#secret);
-    }
-
-    digestHex() {
-      return this.#secret === null
-        ? stateDigestHex(this.#state)
-        : stateDigestHex(this.#state, this.#secret);
-    }
-
-    reset() {
-      initXXH3State(this.#state, this.#mode, this.#seed, this.#secret);
-      return this;
-    }
-
-    clone() {
-      const nextState = new ArrayBuffer(STATE_SIZE_3);
-      if (this.#secret === null) {
-        xxh3StateClone(this.#state, nextState);
-      } else {
-        xxh3StateClone(this.#state, nextState, this.#secret);
-      }
-      return new XXH3Hasher(INTERNAL_INIT, nextState, this.#mode, this.#seed, this.#secret);
-    }
-
-    static get byteLength() {
-      return width;
-    }
-
-    static hash(input) {
-      const buf = Buffer.allocUnsafe(width);
-      hashBuf(normalizeInput(input), buf);
-      return buf;
-    }
-
-    static hashInt(input) {
-      return hashInt(normalizeInput(input));
-    }
-
-    static hashHex(input) {
-      return hashHex(normalizeInput(input));
-    }
-
-    static hashStream(stream) {
-      return consumeStream(new XXH3Hasher(), stream).then((h) => h.digest());
-    }
-
-    static hashStreamInt(stream) {
-      return consumeStream(new XXH3Hasher(), stream).then((h) => h.digestInt());
-    }
-
-    static hashStreamHex(stream) {
-      return consumeStream(new XXH3Hasher(), stream).then((h) => h.digestHex());
-    }
-
-    static createHasher(seedOrSecret) {
-      return new XXH3Hasher(seedOrSecret);
-    }
-
-    static withSeed(seed) {
-      const s = parseSeed64(seed);
-      if (s === 0n) return seed0;
-      let derivedSecret = null;
-      function getDerived() {
-        if (derivedSecret === null) {
-          derivedSecret = deriveSecretFromSeed(s);
-        }
-        return derivedSecret;
-      }
-      return makeBoundFacade(
-        width,
-        (input) => {
-          const buf = Buffer.allocUnsafe(width);
-          const bin = normalizeInput(input);
-          if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
-            hashSecSeedBuf(bin, getDerived(), s, buf);
-          } else {
-            hashSeedBuf(bin, s, buf);
-          }
-          return buf;
-        },
-        (input) => {
-          const bin = normalizeInput(input);
-          return binaryByteLength(bin) > XXH3_MIDSIZE_MAX
-            ? hashSecSeedInt(bin, getDerived(), s)
-            : hashSeedInt(bin, s);
-        },
-        (input) => {
-          const bin = normalizeInput(input);
-          return binaryByteLength(bin) > XXH3_MIDSIZE_MAX
-            ? hashSecSeedHex(bin, getDerived(), s)
-            : hashSeedHex(bin, s);
-        },
-        () => new XXH3Hasher(s)
-      );
-    }
-
-    static withSecret(secret) {
-      const secretCopy = copySecret(secret);
-      return makeBoundFacade(
-        width,
-        (input) => {
-          const buf = Buffer.allocUnsafe(width);
-          hashSecretBuf(normalizeInput(input), secretCopy, buf);
-          return buf;
-        },
-        (input) => hashSecretInt(normalizeInput(input), secretCopy),
-        (input) => hashSecretHex(normalizeInput(input), secretCopy),
-        () => {
-          const state = new ArrayBuffer(STATE_SIZE_3);
-          xxh3StateResetSecret(state, secretCopy);
-          return new XXH3Hasher(INTERNAL_INIT, state, MODE_SECRET, 0n, secretCopy);
-        }
-      );
-    }
-
-    static withSecretAndSeed(secret, seed) {
-      const secretCopy = copySecret(secret);
-      const s = parseSeed64(seed);
-      return makeBoundFacade(
-        width,
-        (input) => {
-          const buf = Buffer.allocUnsafe(width);
-          hashSecSeedBuf(normalizeInput(input), secretCopy, s, buf);
-          return buf;
-        },
-        (input) => hashSecSeedInt(normalizeInput(input), secretCopy, s),
-        (input) => hashSecSeedHex(normalizeInput(input), secretCopy, s),
-        () => {
-          const state = new ArrayBuffer(STATE_SIZE_3);
-          xxh3StateResetSecretAndSeed(state, secretCopy, s);
-          return new XXH3Hasher(INTERNAL_INIT, state, MODE_SECRET_AND_SEED, s, secretCopy);
-        }
-      );
-    }
+    return derivedSecret;
   }
 
-  Object.defineProperty(XXH3Hasher, 'name', { value: name });
-  const seed0 = makeDefaultFacade(XXH3Hasher);
-  return XXH3Hasher;
+  function hash(input) {
+    const buf = Buffer.allocUnsafe(width);
+    const bin = normalizeInput(input);
+    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+      fnSecSeedBuf(bin, getDerived(), seed, buf);
+    } else {
+      fnSeedBuf(bin, seed, buf);
+    }
+    return buf;
+  }
+
+  function hashInt(input) {
+    const bin = normalizeInput(input);
+    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+      return fnSecSeedInt(bin, getDerived(), seed);
+    }
+    return fnSeedInt(bin, seed);
+  }
+
+  function hashHex(input) {
+    const bin = normalizeInput(input);
+    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+      return fnSecSeedHex(bin, getDerived(), seed);
+    }
+    return fnSeedHex(bin, seed);
+  }
+
+  return {
+    byteLength: width,
+    hash,
+    hashInt,
+    hashHex,
+    hashStream(stream) {
+      return consumeStream(new Cls(seed), stream).then((h) => h.digest());
+    },
+    hashStreamInt(stream) {
+      return consumeStream(new Cls(seed), stream).then((h) => h.digestInt());
+    },
+    hashStreamHex(stream) {
+      return consumeStream(new Cls(seed), stream).then((h) => h.digestHex());
+    },
+    createHasher() {
+      return new Cls(seed);
+    }
+  };
 }
 
-const XXHash3 = createXXH3Hasher({
-  name: 'XXHash3',
-  width: 8,
-  ops: {
-    hashInt: binding.xxh3HashInt,
-    hashHex: binding.xxh3HashHex,
-    hashBuf: binding.xxh3HashBuf,
-    hashSeedInt: binding.xxh3HashSeedInt,
-    hashSeedHex: binding.xxh3HashSeedHex,
-    hashSeedBuf: binding.xxh3HashSeedBuf,
-    hashSecretInt: binding.xxh3HashSecretInt,
-    hashSecretHex: binding.xxh3HashSecretHex,
-    hashSecretBuf: binding.xxh3HashSecretBuf,
-    hashSecSeedInt: binding.xxh3HashSecretAndSeedInt,
-    hashSecSeedHex: binding.xxh3HashSecretAndSeedHex,
-    hashSecSeedBuf: binding.xxh3HashSecretAndSeedBuf,
-    stateDigestInt: binding.xxh3StateDigestInt,
-    stateDigestHex: binding.xxh3StateDigestHex,
-    stateDigestBuf: binding.xxh3StateDigestBuf
+function makeXXH3WithSecret(Cls, width, secretCopy, fnSecInt, fnSecHex, fnSecBuf) {
+  function createHasher() {
+    const state = new ArrayBuffer(STATE_SIZE_3);
+    xxh3StateResetSecret(state, secretCopy);
+    return new Cls(INTERNAL_INIT, state, MODE_SECRET, 0n, secretCopy);
+  }
+
+  return {
+    byteLength: width,
+    hash(input) {
+      const buf = Buffer.allocUnsafe(width);
+      fnSecBuf(normalizeInput(input), secretCopy, buf);
+      return buf;
+    },
+    hashInt(input) {
+      return fnSecInt(normalizeInput(input), secretCopy);
+    },
+    hashHex(input) {
+      return fnSecHex(normalizeInput(input), secretCopy);
+    },
+    hashStream(stream) {
+      return consumeStream(createHasher(), stream).then((h) => h.digest());
+    },
+    hashStreamInt(stream) {
+      return consumeStream(createHasher(), stream).then((h) => h.digestInt());
+    },
+    hashStreamHex(stream) {
+      return consumeStream(createHasher(), stream).then((h) => h.digestHex());
+    },
+    createHasher
+  };
+}
+
+function makeXXH3WithSecretAndSeed(Cls, width, secretCopy, seed, fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf) {
+  function createHasher() {
+    const state = new ArrayBuffer(STATE_SIZE_3);
+    xxh3StateResetSecretAndSeed(state, secretCopy, seed);
+    return new Cls(INTERNAL_INIT, state, MODE_SECRET_AND_SEED, seed, secretCopy);
+  }
+
+  return {
+    byteLength: width,
+    hash(input) {
+      const buf = Buffer.allocUnsafe(width);
+      fnSecSeedBuf(normalizeInput(input), secretCopy, seed, buf);
+      return buf;
+    },
+    hashInt(input) {
+      return fnSecSeedInt(normalizeInput(input), secretCopy, seed);
+    },
+    hashHex(input) {
+      return fnSecSeedHex(normalizeInput(input), secretCopy, seed);
+    },
+    hashStream(stream) {
+      return consumeStream(createHasher(), stream).then((h) => h.digest());
+    },
+    hashStreamInt(stream) {
+      return consumeStream(createHasher(), stream).then((h) => h.digestInt());
+    },
+    hashStreamHex(stream) {
+      return consumeStream(createHasher(), stream).then((h) => h.digestHex());
+    },
+    createHasher
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// XXHash3
+// ══════════════════════════════════════════════════════════════════════
+
+class XXHash3 {
+  #state;
+  #mode;
+  #seed;
+  #secret;
+
+  constructor(seedOrSecret) {
+    if (seedOrSecret === INTERNAL_INIT) {
+      this.#state = arguments[1];
+      this.#mode = arguments[2];
+      this.#seed = arguments[3];
+      this.#secret = arguments[4];
+      return;
+    }
+    const cfg = parseXXH3CtorArg(seedOrSecret);
+    const state = new ArrayBuffer(STATE_SIZE_3);
+    initXXH3State(state, cfg.mode, cfg.seed, cfg.secret);
+    this.#state = state;
+    this.#mode = cfg.mode;
+    this.#seed = cfg.seed;
+    this.#secret = cfg.secret;
+  }
+
+  get byteLength() {
+    return 8;
+  }
+
+  update(input) {
+    const bin = normalizeInput(input);
+    if (this.#secret === null) {
+      xxh3StateUpdate(this.#state, bin);
+    } else {
+      xxh3StateUpdate(this.#state, bin, this.#secret);
+    }
+    return this;
+  }
+
+  digest() {
+    const buf = Buffer.allocUnsafe(8);
+    if (this.#secret === null) {
+      xxh3StateDigestBuf(this.#state, buf);
+    } else {
+      xxh3StateDigestBuf(this.#state, buf, this.#secret);
+    }
+    return buf;
+  }
+
+  digestInt() {
+    return this.#secret === null
+      ? xxh3StateDigestInt(this.#state)
+      : xxh3StateDigestInt(this.#state, this.#secret);
+  }
+
+  digestHex() {
+    return this.#secret === null
+      ? xxh3StateDigestHex(this.#state)
+      : xxh3StateDigestHex(this.#state, this.#secret);
+  }
+
+  reset() {
+    initXXH3State(this.#state, this.#mode, this.#seed, this.#secret);
+    return this;
+  }
+
+  clone() {
+    const nextState = new ArrayBuffer(STATE_SIZE_3);
+    if (this.#secret === null) {
+      xxh3StateClone(this.#state, nextState);
+    } else {
+      xxh3StateClone(this.#state, nextState, this.#secret);
+    }
+    return new XXHash3(INTERNAL_INIT, nextState, this.#mode, this.#seed, this.#secret);
+  }
+
+  static get byteLength() {
+    return 8;
+  }
+
+  static hash(input) {
+    const buf = Buffer.allocUnsafe(8);
+    xxh3HashBuf(normalizeInput(input), buf);
+    return buf;
+  }
+
+  static hashInt(input) {
+    return xxh3HashInt(normalizeInput(input));
+  }
+
+  static hashHex(input) {
+    return xxh3HashHex(normalizeInput(input));
+  }
+
+  static hashStream(stream) {
+    return consumeStream(new XXHash3(), stream).then((h) => h.digest());
+  }
+
+  static hashStreamInt(stream) {
+    return consumeStream(new XXHash3(), stream).then((h) => h.digestInt());
+  }
+
+  static hashStreamHex(stream) {
+    return consumeStream(new XXHash3(), stream).then((h) => h.digestHex());
+  }
+
+  static createHasher(seedOrSecret) {
+    return new XXHash3(seedOrSecret);
+  }
+
+  static withSeed(seed) {
+    const s = parseSeed64(seed);
+    if (s === 0n) return XXH3_SEED0;
+    return makeXXH3WithSeed(
+      XXHash3, 8, s,
+      xxh3HashSeedInt, xxh3HashSeedHex, xxh3HashSeedBuf,
+      xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf
+    );
+  }
+
+  static withSecret(secret) {
+    const secretCopy = copySecret(secret);
+    return makeXXH3WithSecret(
+      XXHash3, 8, secretCopy,
+      xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf
+    );
+  }
+
+  static withSecretAndSeed(secret, seed) {
+    const secretCopy = copySecret(secret);
+    const s = parseSeed64(seed);
+    return makeXXH3WithSecretAndSeed(
+      XXHash3, 8, secretCopy, s,
+      xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf
+    );
+  }
+}
+
+const XXH3_SEED0 = Object.freeze({
+  byteLength: 8,
+  hash: XXHash3.hash,
+  hashInt: XXHash3.hashInt,
+  hashHex: XXHash3.hashHex,
+  hashStream: XXHash3.hashStream,
+  hashStreamInt: XXHash3.hashStreamInt,
+  hashStreamHex: XXHash3.hashStreamHex,
+  createHasher() {
+    return new XXHash3();
   }
 });
 
-const XXHash128 = createXXH3Hasher({
-  name: 'XXHash128',
-  width: 16,
-  ops: {
-    hashInt: binding.xxh128HashInt,
-    hashHex: binding.xxh128HashHex,
-    hashBuf: binding.xxh128HashBuf,
-    hashSeedInt: binding.xxh128HashSeedInt,
-    hashSeedHex: binding.xxh128HashSeedHex,
-    hashSeedBuf: binding.xxh128HashSeedBuf,
-    hashSecretInt: binding.xxh128HashSecretInt,
-    hashSecretHex: binding.xxh128HashSecretHex,
-    hashSecretBuf: binding.xxh128HashSecretBuf,
-    hashSecSeedInt: binding.xxh128HashSecretAndSeedInt,
-    hashSecSeedHex: binding.xxh128HashSecretAndSeedHex,
-    hashSecSeedBuf: binding.xxh128HashSecretAndSeedBuf,
-    stateDigestInt: binding.xxh128StateDigestInt,
-    stateDigestHex: binding.xxh128StateDigestHex,
-    stateDigestBuf: binding.xxh128StateDigestBuf
+// ══════════════════════════════════════════════════════════════════════
+// XXHash128
+// ══════════════════════════════════════════════════════════════════════
+
+class XXHash128 {
+  #state;
+  #mode;
+  #seed;
+  #secret;
+
+  constructor(seedOrSecret) {
+    if (seedOrSecret === INTERNAL_INIT) {
+      this.#state = arguments[1];
+      this.#mode = arguments[2];
+      this.#seed = arguments[3];
+      this.#secret = arguments[4];
+      return;
+    }
+    const cfg = parseXXH3CtorArg(seedOrSecret);
+    const state = new ArrayBuffer(STATE_SIZE_3);
+    initXXH3State(state, cfg.mode, cfg.seed, cfg.secret);
+    this.#state = state;
+    this.#mode = cfg.mode;
+    this.#seed = cfg.seed;
+    this.#secret = cfg.secret;
+  }
+
+  get byteLength() {
+    return 16;
+  }
+
+  update(input) {
+    const bin = normalizeInput(input);
+    if (this.#secret === null) {
+      xxh3StateUpdate(this.#state, bin);
+    } else {
+      xxh3StateUpdate(this.#state, bin, this.#secret);
+    }
+    return this;
+  }
+
+  digest() {
+    const buf = Buffer.allocUnsafe(16);
+    if (this.#secret === null) {
+      xxh128StateDigestBuf(this.#state, buf);
+    } else {
+      xxh128StateDigestBuf(this.#state, buf, this.#secret);
+    }
+    return buf;
+  }
+
+  digestInt() {
+    return this.#secret === null
+      ? xxh128StateDigestInt(this.#state)
+      : xxh128StateDigestInt(this.#state, this.#secret);
+  }
+
+  digestHex() {
+    return this.#secret === null
+      ? xxh128StateDigestHex(this.#state)
+      : xxh128StateDigestHex(this.#state, this.#secret);
+  }
+
+  reset() {
+    initXXH3State(this.#state, this.#mode, this.#seed, this.#secret);
+    return this;
+  }
+
+  clone() {
+    const nextState = new ArrayBuffer(STATE_SIZE_3);
+    if (this.#secret === null) {
+      xxh3StateClone(this.#state, nextState);
+    } else {
+      xxh3StateClone(this.#state, nextState, this.#secret);
+    }
+    return new XXHash128(INTERNAL_INIT, nextState, this.#mode, this.#seed, this.#secret);
+  }
+
+  static get byteLength() {
+    return 16;
+  }
+
+  static hash(input) {
+    const buf = Buffer.allocUnsafe(16);
+    xxh128HashBuf(normalizeInput(input), buf);
+    return buf;
+  }
+
+  static hashInt(input) {
+    return xxh128HashInt(normalizeInput(input));
+  }
+
+  static hashHex(input) {
+    return xxh128HashHex(normalizeInput(input));
+  }
+
+  static hashStream(stream) {
+    return consumeStream(new XXHash128(), stream).then((h) => h.digest());
+  }
+
+  static hashStreamInt(stream) {
+    return consumeStream(new XXHash128(), stream).then((h) => h.digestInt());
+  }
+
+  static hashStreamHex(stream) {
+    return consumeStream(new XXHash128(), stream).then((h) => h.digestHex());
+  }
+
+  static createHasher(seedOrSecret) {
+    return new XXHash128(seedOrSecret);
+  }
+
+  static withSeed(seed) {
+    const s = parseSeed64(seed);
+    if (s === 0n) return XXH128_SEED0;
+    return makeXXH3WithSeed(
+      XXHash128, 16, s,
+      xxh128HashSeedInt, xxh128HashSeedHex, xxh128HashSeedBuf,
+      xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf
+    );
+  }
+
+  static withSecret(secret) {
+    const secretCopy = copySecret(secret);
+    return makeXXH3WithSecret(
+      XXHash128, 16, secretCopy,
+      xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf
+    );
+  }
+
+  static withSecretAndSeed(secret, seed) {
+    const secretCopy = copySecret(secret);
+    const s = parseSeed64(seed);
+    return makeXXH3WithSecretAndSeed(
+      XXHash128, 16, secretCopy, s,
+      xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf
+    );
+  }
+}
+
+const XXH128_SEED0 = Object.freeze({
+  byteLength: 16,
+  hash: XXHash128.hash,
+  hashInt: XXHash128.hashInt,
+  hashHex: XXHash128.hashHex,
+  hashStream: XXHash128.hashStream,
+  hashStreamInt: XXHash128.hashStreamInt,
+  hashStreamHex: XXHash128.hashStreamHex,
+  createHasher() {
+    return new XXHash128();
   }
 });
 
