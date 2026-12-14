@@ -61,7 +61,7 @@ jobs:
           DEBUG: '1'
         run: |
           clang --version
-          npm ci
+          npm ci --ignore-scripts
           npm run debug:build
 
       - name: Build DEBUG=1 addon (Windows MSVC /RTC1 /W4)
@@ -70,7 +70,7 @@ jobs:
         env:
           DEBUG: '1'
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npx node-gyp rebuild --debug --verbose --ensure --jobs max
 
       - name: Run upstream oracle differential suite under sanitizers (Linux)
@@ -132,7 +132,7 @@ jobs:
 
       - name: Build addon from source (default host compiler)
         id: build
-        run: npm ci && npm run ci:build
+        run: npm ci --ignore-scripts && npm run ci:build
 
       - name: Audit compiled binary & run unit tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -68,7 +68,7 @@ jobs:
             grep " ${TARBALL}$" SHASUMS256.txt | sha256sum -c -
             tar -xJf "${TARBALL}" -C /usr/local --strip-components=1
             rm -f "${TARBALL}" SHASUMS256.txt
-            npm ci
+            npm ci --ignore-scripts
             CC=clang CXX=clang USE_LLD=1 npm run ci:build
             node scripts/audit-binary.js build/Release/addon.node --max-glibc 2.28
             cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.glibc.node"
@@ -124,27 +124,27 @@ jobs:
         env:
           RUN_ORACLE: ${{ inputs.run_oracle }}
         run: |
-          docker run --rm -e RUN_ORACLE -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c "
+          docker run --rm -e RUN_ORACLE -v "${{ github.workspace }}:/work" -w /work node:24-alpine sh -eu -c '
             apk add --no-cache python3 make clang lld musl-dev gcc binutils
-            mkdir -p build-meta prebuilds/linux-${{ matrix.arch }}
-            clang --version | head -1 > build-meta/compiler-${{ matrix.platform }}.txt
-            cat build-meta/compiler-${{ matrix.platform }}.txt
-            npm ci
+            mkdir -p build-meta "prebuilds/linux-${{ matrix.arch }}"
+            clang --version | head -1 > "build-meta/compiler-${{ matrix.platform }}.txt"
+            cat "build-meta/compiler-${{ matrix.platform }}.txt"
+            npm ci --ignore-scripts
             CC=clang CXX=clang USE_LLD=1 npm run ci:build
             node scripts/audit-binary.js build/Release/addon.node --musl
-            cp build/Release/addon.node prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
-            strip prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node
-            ls -lh prebuilds/linux-${{ matrix.arch }}/
+            cp build/Release/addon.node "prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node"
+            strip "prebuilds/linux-${{ matrix.arch }}/addon.napi.musl.node"
+            ls -lh "prebuilds/linux-${{ matrix.arch }}/"
 
             STATUS=0
-            if [ \"\$RUN_ORACLE\" = 'true' ]; then
-              echo '=== Upstream xxHash C oracle & xxhsum CLI ==='
+            if [ "$RUN_ORACLE" = "true" ]; then
+              echo "=== Upstream xxHash C oracle & xxhsum CLI ==="
               ORACLE_CC=clang node test/oracle/verify-oracle.js || STATUS=1
             fi
-            echo '=== Unit test suite ==='
+            echo "=== Unit test suite ==="
             npm test || STATUS=1
-            exit \$STATUS
-          "
+            exit $STATUS
+          '
 
       - name: Upload prebuild
         if: ${{ !cancelled() && hashFiles('prebuilds/**/*.node') != '' }}
@@ -249,7 +249,7 @@ jobs:
 
       - name: Build addon
         id: build
-        run: npm ci && npm run ci:build
+        run: npm ci --ignore-scripts && npm run ci:build
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
           USE_CLANG_CL: ${{ matrix.use_clang_cl }}

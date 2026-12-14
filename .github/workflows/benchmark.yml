@@ -84,7 +84,7 @@ jobs:
           BASELINE_VERSION: ${{ inputs.baseline_version || '2.1.2' }}
         run: |
           rm -rf build
-          npm ci
+          npm ci --ignore-scripts
           mkdir -p "$RUNNER_TEMP/baseline"
           npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/baseline" "xxhash-addon@${BASELINE_VERSION}"
           node -e "require('./xxhash-addon'); require(process.env.RUNNER_TEMP + '/baseline/node_modules/xxhash-addon');"
@@ -134,7 +134,7 @@ jobs:
         run: |
           rm -rf build
           docker run --rm -e BASELINE_VERSION -v "${{ github.workspace }}:/work" -w /work "node:${{ matrix.node_version }}-alpine" sh -eu -c '
-            npm ci
+            npm ci --ignore-scripts
             mkdir -p /tmp/baseline
             npm install --no-save --no-audit --no-fund --prefix /tmp/baseline "xxhash-addon@${BASELINE_VERSION}"
             node -e "require(\"./xxhash-addon\"); require(\"/tmp/baseline/node_modules/xxhash-addon\");"

@@ -120,19 +120,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - id: download
+        uses: actions/download-artifact@v4
         with:
           name: test-tarballs
           path: tarballs
 
       - name: Setup Node 18
-        if: ${{ !cancelled() && matrix.include_node18 }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && matrix.include_node18 }}
         uses: actions/setup-node@v4
         with:
           node-version: 18
 
       - name: Verify prebuild on Node 18 (compilers blocked)
-        if: ${{ !cancelled() && matrix.include_node18 }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && matrix.include_node18 }}
         shell: bash
         run: |
           echo "Active Node: $(node -v)"
@@ -145,13 +146,13 @@ jobs:
             --run-full-suite
 
       - name: Setup Node 20
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
       - name: Verify prebuild on Node 20 (compilers blocked)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           echo "Active Node: $(node -v)"
@@ -164,13 +165,13 @@ jobs:
             --run-full-suite
 
       - name: Setup Node 22
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Verify prebuild on Node 22 (compilers blocked)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           echo "Active Node: $(node -v)"
@@ -183,13 +184,13 @@ jobs:
             --run-full-suite
 
       - name: Setup Node 24
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Verify prebuild on Node 24 (compilers blocked)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           echo "Active Node: $(node -v)"
@@ -202,13 +203,13 @@ jobs:
             --run-full-suite
 
       - name: Setup Node 26
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         uses: actions/setup-node@v4
         with:
           node-version: 26
 
       - name: Verify prebuild on Node 26 (compilers blocked)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           echo "Active Node: $(node -v)"
@@ -243,13 +244,14 @@ jobs:
         with:
           deno-version: v2.x
 
-      - uses: actions/download-artifact@v4
+      - id: download
+        uses: actions/download-artifact@v4
         with:
           name: test-tarballs
           path: tarballs
 
       - name: PM npm-bundled (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           npm --version
@@ -257,7 +259,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm npm --pm-bin npm --all-scenarios --block-compilers $FF
 
       - name: PM npm-12 (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           PM_DIR="$RUNNER_TEMP/pm-npm12"
@@ -270,7 +272,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm npm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
 
       - name: PM pnpm-10 (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           PM_DIR="$RUNNER_TEMP/pm-pnpm10"
@@ -283,7 +285,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm pnpm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
 
       - name: PM pnpm-latest (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           PM_DIR="$RUNNER_TEMP/pm-pnpm-latest"
@@ -296,7 +298,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm pnpm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
 
       - name: PM yarn-classic (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           PM_DIR="$RUNNER_TEMP/pm-yarn1"
@@ -309,7 +311,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm yarn-classic --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
 
       - name: PM yarn-berry-pnp (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           PM_DIR="$RUNNER_TEMP/pm-yarn4"
@@ -322,7 +324,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm yarn-pnp --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
 
       - name: PM yarn-berry-nm (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           PM_DIR="$RUNNER_TEMP/pm-yarn4"
@@ -337,7 +339,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm yarn-nm --pm-bin "$PM_BIN" --all-scenarios --block-compilers $FF
 
       - name: PM bun (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           bun --version
@@ -345,7 +347,7 @@ jobs:
           node test/consumer/verify-install.js --tarball-dir tarballs --pm bun --pm-bin bun --all-scenarios --block-compilers $FF
 
       - name: PM deno (all 5 scenarios)
-        if: ${{ !cancelled() && (success() || !inputs.fail_fast) }}
+        if: ${{ !cancelled() && steps.download.outcome == 'success' && (success() || !inputs.fail_fast) }}
         shell: bash
         run: |
           deno --version
