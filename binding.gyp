@@ -1,6 +1,7 @@
 {
   "variables": {
     "is_debug%": "<!(node -e \"process.stdout.write(process.env.DEBUG === '1' ? 'yes' : 'no')\")",
+    "is_clang%": "<!(node -e \"const p = require('path'); process.stdout.write(p.basename(process.env.CC || '').startsWith('clang') ? 'yes' : 'no')\")",
     "use_clang_cl%": "<!(node -e \"process.stdout.write(process.env.USE_CLANG_CL === '1' ? 'yes' : 'no')\")",
     "use_lld%": "<!(node -e \"process.stdout.write(process.env.USE_LLD === '1' ? 'yes' : 'no')\")",
     "macos_target%": "<!(node -e \"process.stdout.write(process.env.MACOSX_DEPLOYMENT_TARGET || (process.arch === 'arm64' ? '11.0' : '10.15'))\")"
@@ -152,6 +153,31 @@
                   "ldflags": [
                     "-flto",
                     "-Wl,--as-needed"
+                  ],
+                  "conditions": [
+                    [
+                      "target_arch=='arm64' and is_clang=='yes'",
+                      {
+                        "cflags": [
+                          "-fno-slp-vectorize"
+                        ],
+                        "conditions": [
+                          [
+                            "use_lld=='yes'",
+                            {
+                              "ldflags": [
+                                "-Wl,-mllvm,-vectorize-slp=false"
+                              ]
+                            },
+                            {
+                              "ldflags": [
+                                "-Wl,-plugin-opt=-vectorize-slp=false"
+                              ]
+                            }
+                          ]
+                        ]
+                      }
+                    ]
                   ]
                 }
               ],
@@ -165,7 +191,22 @@
                     "OTHER_LDFLAGS": [
                       "-flto"
                     ]
-                  }
+                  },
+                  "conditions": [
+                    [
+                      "target_arch=='arm64'",
+                      {
+                        "xcode_settings": {
+                          "OTHER_CFLAGS": [
+                            "-fno-slp-vectorize"
+                          ],
+                          "OTHER_LDFLAGS": [
+                            "-Wl,-mllvm,-vectorize-slp=false"
+                          ]
+                        }
+                      }
+                    ]
+                  ]
                 }
               ],
               [
@@ -206,7 +247,21 @@
                           "VCLinkerTool": {
                             "LinkTimeCodeGeneration": 0
                           }
-                        }
+                        },
+                        "conditions": [
+                          [
+                            "target_arch=='arm64'",
+                            {
+                              "msvs_settings": {
+                                "VCCLCompilerTool": {
+                                  "AdditionalOptions": [
+                                    "/clang:-fno-slp-vectorize"
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        ]
                       },
                       {
                         "msvs_settings": {
