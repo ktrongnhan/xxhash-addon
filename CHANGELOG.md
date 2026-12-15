@@ -1,4 +1,6 @@
 ## Unreleased
+
+## v2.2.0
 ### Performance
 - Rewrite native layer in pure C99 targeting Node-API v8 (`NAPI_VERSION=8`) with `XXH_INLINE_ALL`, `-O3 -flto -fvisibility=hidden`, and hybrid inline (`<= 240 B`) + x86 AVX2/AVX-512 runtime dispatch (`> 240 B`).
 - Eliminate `napi_wrap` / `napi_unwrap` / native finalizers on streaming hashers by storing states in private `#state` `ArrayBuffer`s (64-byte aligned for `XXH3_state_t`).
