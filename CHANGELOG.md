@@ -1,6 +1,6 @@
 ## Unreleased
 ### Performance
-- Eliminate per-call `Buffer.from(input, 'utf8')` heap allocations on all one-shot and streaming UTF-8 string paths via a single fixed L1-resident scratch buffer (`16 KiB`), surrogate-safe bounded `TextEncoder.encodeInto()` chunking, and internal native slice callbacks (keeping all binary fast paths untouched).
+- Eliminate per-call `Buffer.from(input, 'utf8')` heap allocations on all one-shot and streaming UTF-8 string paths by encoding strings directly in native Node-API (`napi_get_value_string_utf8`) into a single lazily allocated per-environment scratch buffer (starting at `16 KiB`, zero JS allocations, zero changes to binary hot paths).
 
 ## v2.2.0
 ### Performance
