@@ -57,6 +57,34 @@ static inline bool addon_extract_out_buf(napi_env env, napi_value out_val,
   return false;
 }
 
+/* Extracts internal fixed-offset-0 scratch Buffer with explicit byte length. */
+static inline bool addon_extract_slice(napi_env env, napi_value buf_val, napi_value len_val,
+                                       const uint8_t **out_ptr, size_t *out_len) {
+  bool is_buf = false;
+  void *raw = NULL;
+  size_t cap = 0;
+  uint32_t slice_len = 0;
+  if (ADDON_UNLIKELY(napi_is_buffer(env, buf_val, &is_buf) != napi_ok || !is_buf ||
+                     napi_get_buffer_info(env, buf_val, &raw, &cap) != napi_ok ||
+                     napi_get_value_uint32(env, len_val, &slice_len) != napi_ok ||
+                     (size_t)slice_len > cap)) {
+    napi_throw_range_error(env, NULL, "Invalid internal scratch slice");
+    return false;
+  }
+  if (slice_len == 0u) {
+    *out_ptr = (const uint8_t *)"";
+    *out_len = 0u;
+    return true;
+  }
+  if (ADDON_UNLIKELY(raw == NULL)) {
+    napi_throw_type_error(env, NULL, "Internal scratch buffer has null backing store");
+    return false;
+  }
+  *out_ptr = (const uint8_t *)raw;
+  *out_len = (size_t)slice_len;
+  return true;
+}
+
 /* Extracts a validated private ArrayBuffer backing a streaming state struct. */
 static inline bool addon_extract_state_ab(napi_env env, napi_value val,
                                           size_t min_size, void **out_ptr) {

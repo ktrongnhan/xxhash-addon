@@ -286,6 +286,58 @@ DEFINE_SEED_ONESHOTS(xxh128, XXH128_hash_t, uint64_t, addon_extract_u64_seed, 16
 DEFINE_SECRET_ONESHOTS(xxh128, XXH128_hash_t, 16u, addon_xxh3_128_secret, addon_xxh3_128_secret_and_seed,
                        ret_u128_int, ret_u128_hex, store_be128)
 
+/* ── Internal fixed-offset-0 slice one-shots (eliminates JS subarray() allocations) ── */
+
+#define DEFINE_DEFAULT_SLICE_ONESHOTS(PREFIX, HASH_T, WIDTH, HASH_EXPR, RET_INT, RET_HEX, STORE_BE) \
+  DEFINE_ONESHOT_TRIO(                                                                              \
+      PREFIX##_hash_slice, 2u,                                                                      \
+      const uint8_t *data = NULL; size_t len = 0;,                                                  \
+      !addon_extract_slice(env, args[0], args[1], &data, &len),                                     \
+      HASH_EXPR(data, len),                                                                         \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)
+
+#define DEFINE_SEED_SLICE_ONESHOTS(PREFIX, HASH_T, SEED_T, EXTRACT_SEED, WIDTH, HASH_EXPR, RET_INT, RET_HEX, STORE_BE) \
+  DEFINE_ONESHOT_TRIO(                                                                                                 \
+      PREFIX##_hash_seed_slice, 3u,                                                                                    \
+      const uint8_t *data = NULL; size_t len = 0; SEED_T seed = 0;,                                                    \
+      !addon_extract_slice(env, args[0], args[1], &data, &len) || !EXTRACT_SEED(env, args[2], &seed),                  \
+      HASH_EXPR(data, len, seed),                                                                                      \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)
+
+#define DEFINE_SECRET_SLICE_ONESHOTS(PREFIX, HASH_T, WIDTH, SEC_EXPR, SECSEED_EXPR, RET_INT, RET_HEX, STORE_BE) \
+  DEFINE_ONESHOT_TRIO(                                                                                          \
+      PREFIX##_hash_secret_slice, 3u,                                                                           \
+      const uint8_t *data = NULL; const uint8_t *sec = NULL; size_t len = 0; size_t sec_len = 0;,               \
+      !addon_extract_slice(env, args[0], args[1], &data, &len) || !addon_extract_secret(env, args[2], &sec, &sec_len), \
+      SEC_EXPR(data, len, sec, sec_len),                                                                        \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)                                                                \
+  DEFINE_ONESHOT_TRIO(                                                                                          \
+      PREFIX##_hash_secseed_slice, 4u,                                                                          \
+      const uint8_t *data = NULL; const uint8_t *sec = NULL; size_t len = 0; size_t sec_len = 0; uint64_t seed = 0;, \
+      !addon_extract_slice(env, args[0], args[1], &data, &len) || !addon_extract_secret(env, args[2], &sec, &sec_len) || !addon_extract_u64_seed(env, args[3], &seed), \
+      SECSEED_EXPR(data, len, sec, sec_len, seed),                                                              \
+      HASH_T, WIDTH, RET_INT, RET_HEX, STORE_BE)
+
+DEFINE_DEFAULT_SLICE_ONESHOTS(xxh32, uint32_t, 4u, XXH32_DEF, ret_u32_int, ret_u32_hex, store_be32)
+DEFINE_SEED_SLICE_ONESHOTS(xxh32, uint32_t, uint32_t, addon_extract_u32_seed, 4u,
+                           addon_xxh32_hash, ret_u32_int, ret_u32_hex, store_be32)
+
+DEFINE_DEFAULT_SLICE_ONESHOTS(xxh64, uint64_t, 8u, XXH64_DEF, ret_u64_int, ret_u64_hex, store_be64)
+DEFINE_SEED_SLICE_ONESHOTS(xxh64, uint64_t, uint64_t, addon_extract_u64_seed, 8u,
+                           addon_xxh64_hash, ret_u64_int, ret_u64_hex, store_be64)
+
+DEFINE_DEFAULT_SLICE_ONESHOTS(xxh3, uint64_t, 8u, addon_xxh3_64_default, ret_u64_int, ret_u64_hex, store_be64)
+DEFINE_SEED_SLICE_ONESHOTS(xxh3, uint64_t, uint64_t, addon_extract_u64_seed, 8u,
+                           addon_xxh3_64_seed, ret_u64_int, ret_u64_hex, store_be64)
+DEFINE_SECRET_SLICE_ONESHOTS(xxh3, uint64_t, 8u, addon_xxh3_64_secret, addon_xxh3_64_secret_and_seed,
+                             ret_u64_int, ret_u64_hex, store_be64)
+
+DEFINE_DEFAULT_SLICE_ONESHOTS(xxh128, XXH128_hash_t, 16u, addon_xxh3_128_default, ret_u128_int, ret_u128_hex, store_be128)
+DEFINE_SEED_SLICE_ONESHOTS(xxh128, XXH128_hash_t, uint64_t, addon_extract_u64_seed, 16u,
+                           addon_xxh3_128_seed, ret_u128_int, ret_u128_hex, store_be128)
+DEFINE_SECRET_SLICE_ONESHOTS(xxh128, XXH128_hash_t, 16u, addon_xxh3_128_secret, addon_xxh3_128_secret_and_seed,
+                             ret_u128_int, ret_u128_hex, store_be128)
+
 /* ══════════════════════════════════════════════════════════════════════
  * Streaming operations: XXH32 & XXH64 (zero napi_unwrap, private ArrayBuffer)
  * ══════════════════════════════════════════════════════════════════════ */
@@ -372,6 +424,25 @@ DEFINE_CLASSIC_STREAM(xxh32, XXH32_state_t, ADDON_XXH32_STATE_AB_SZ, uint32_t,
 DEFINE_CLASSIC_STREAM(xxh64, XXH64_state_t, ADDON_XXH64_STATE_AB_SZ, uint64_t,
                       addon_extract_u64_seed, XXH64_reset, addon_xxh64_update,
                       XXH64_digest, uint64_t, 8u, ret_u64_int, ret_u64_hex, store_be64)
+
+#define DEFINE_CLASSIC_STREAM_SLICE(PREFIX, STATE_T, AB_SZ, UPDATE_FN)                      \
+  static napi_value PREFIX##_state_update_slice(napi_env env, napi_callback_info info) {    \
+    size_t argc = 3;                                                                        \
+    napi_value args[3];                                                                     \
+    void *raw = NULL;                                                                       \
+    const uint8_t *data = NULL;                                                             \
+    size_t len = 0;                                                                         \
+    if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||   \
+                       argc < 3u || !addon_extract_state_ab(env, args[0], (AB_SZ), &raw) || \
+                       !addon_extract_slice(env, args[1], args[2], &data, &len))) {         \
+      return NULL;                                                                          \
+    }                                                                                       \
+    UPDATE_FN((STATE_T *)raw, data, len);                                                   \
+    return NULL;                                                                            \
+  }
+
+DEFINE_CLASSIC_STREAM_SLICE(xxh32, XXH32_state_t, ADDON_XXH32_STATE_AB_SZ, addon_xxh32_update)
+DEFINE_CLASSIC_STREAM_SLICE(xxh64, XXH64_state_t, ADDON_XXH64_STATE_AB_SZ, addon_xxh64_update)
 
 /* ══════════════════════════════════════════════════════════════════════
  * Streaming operations: XXH3 & XXH128 (64-byte aligned inside private ArrayBuffer)
@@ -484,6 +555,29 @@ static napi_value xxh3_state_update(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+static napi_value xxh3_state_update_slice(napi_env env, napi_callback_info info) {
+  size_t argc = 4;
+  napi_value args[4];
+  void *raw = NULL;
+  XXH3_state_t *st;
+  const uint8_t *data = NULL;
+  size_t len = 0;
+  if (ADDON_UNLIKELY(napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok ||
+                     argc < 3u ||
+                     !addon_extract_state_ab(env, args[0], ADDON_XXH3_STATE_AB_SZ, &raw) ||
+                     !addon_extract_slice(env, args[1], args[2], &data, &len))) {
+    return NULL;
+  }
+  st = addon_align_xxh3_state(raw);
+  if (ADDON_UNLIKELY(argc >= 4u)) {
+    if (!xxh3_rebind_secret(env, st, args[3])) {
+      return NULL;
+    }
+  }
+  addon_xxh3_update(st, data, len);
+  return NULL;
+}
+
 static inline XXH3_state_t *extract_xxh3_digest_state(napi_env env, napi_value state_val,
                                                       napi_value secret_val) {
   void *raw = NULL;
@@ -565,8 +659,15 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
       FN_DESC("xxh32HashSeedInt", xxh32_hash_seed_int),
       FN_DESC("xxh32HashSeedHex", xxh32_hash_seed_hex),
       FN_DESC("xxh32HashSeedBuf", xxh32_hash_seed_buf),
+      FN_DESC("xxh32HashSliceInt", xxh32_hash_slice_int),
+      FN_DESC("xxh32HashSliceHex", xxh32_hash_slice_hex),
+      FN_DESC("xxh32HashSliceBuf", xxh32_hash_slice_buf),
+      FN_DESC("xxh32HashSeedSliceInt", xxh32_hash_seed_slice_int),
+      FN_DESC("xxh32HashSeedSliceHex", xxh32_hash_seed_slice_hex),
+      FN_DESC("xxh32HashSeedSliceBuf", xxh32_hash_seed_slice_buf),
       FN_DESC("xxh32StateReset", xxh32_state_reset),
       FN_DESC("xxh32StateUpdate", xxh32_state_update),
+      FN_DESC("xxh32StateUpdateSlice", xxh32_state_update_slice),
       FN_DESC("xxh32StateDigestInt", xxh32_state_digest_int),
       FN_DESC("xxh32StateDigestHex", xxh32_state_digest_hex),
       FN_DESC("xxh32StateDigestBuf", xxh32_state_digest_buf),
@@ -579,8 +680,15 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
       FN_DESC("xxh64HashSeedInt", xxh64_hash_seed_int),
       FN_DESC("xxh64HashSeedHex", xxh64_hash_seed_hex),
       FN_DESC("xxh64HashSeedBuf", xxh64_hash_seed_buf),
+      FN_DESC("xxh64HashSliceInt", xxh64_hash_slice_int),
+      FN_DESC("xxh64HashSliceHex", xxh64_hash_slice_hex),
+      FN_DESC("xxh64HashSliceBuf", xxh64_hash_slice_buf),
+      FN_DESC("xxh64HashSeedSliceInt", xxh64_hash_seed_slice_int),
+      FN_DESC("xxh64HashSeedSliceHex", xxh64_hash_seed_slice_hex),
+      FN_DESC("xxh64HashSeedSliceBuf", xxh64_hash_seed_slice_buf),
       FN_DESC("xxh64StateReset", xxh64_state_reset),
       FN_DESC("xxh64StateUpdate", xxh64_state_update),
+      FN_DESC("xxh64StateUpdateSlice", xxh64_state_update_slice),
       FN_DESC("xxh64StateDigestInt", xxh64_state_digest_int),
       FN_DESC("xxh64StateDigestHex", xxh64_state_digest_hex),
       FN_DESC("xxh64StateDigestBuf", xxh64_state_digest_buf),
@@ -599,12 +707,25 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
       FN_DESC("xxh3HashSecretAndSeedInt", xxh3_hash_secseed_int),
       FN_DESC("xxh3HashSecretAndSeedHex", xxh3_hash_secseed_hex),
       FN_DESC("xxh3HashSecretAndSeedBuf", xxh3_hash_secseed_buf),
+      FN_DESC("xxh3HashSliceInt", xxh3_hash_slice_int),
+      FN_DESC("xxh3HashSliceHex", xxh3_hash_slice_hex),
+      FN_DESC("xxh3HashSliceBuf", xxh3_hash_slice_buf),
+      FN_DESC("xxh3HashSeedSliceInt", xxh3_hash_seed_slice_int),
+      FN_DESC("xxh3HashSeedSliceHex", xxh3_hash_seed_slice_hex),
+      FN_DESC("xxh3HashSeedSliceBuf", xxh3_hash_seed_slice_buf),
+      FN_DESC("xxh3HashSecretSliceInt", xxh3_hash_secret_slice_int),
+      FN_DESC("xxh3HashSecretSliceHex", xxh3_hash_secret_slice_hex),
+      FN_DESC("xxh3HashSecretSliceBuf", xxh3_hash_secret_slice_buf),
+      FN_DESC("xxh3HashSecretAndSeedSliceInt", xxh3_hash_secseed_slice_int),
+      FN_DESC("xxh3HashSecretAndSeedSliceHex", xxh3_hash_secseed_slice_hex),
+      FN_DESC("xxh3HashSecretAndSeedSliceBuf", xxh3_hash_secseed_slice_buf),
       FN_DESC("xxh3StateReset", xxh3_state_reset),
       FN_DESC("xxh3StateResetSeed", xxh3_state_reset_seed),
       FN_DESC("xxh3StateResetSecret", xxh3_state_reset_secret),
       FN_DESC("xxh3StateResetSecretAndSeed", xxh3_state_reset_secseed),
       FN_DESC("xxh3StateClone", xxh3_state_clone),
       FN_DESC("xxh3StateUpdate", xxh3_state_update),
+      FN_DESC("xxh3StateUpdateSlice", xxh3_state_update_slice),
       FN_DESC("xxh3StateDigestInt", xxh3_state_digest_int),
       FN_DESC("xxh3StateDigestHex", xxh3_state_digest_hex),
       FN_DESC("xxh3StateDigestBuf", xxh3_state_digest_buf),
@@ -622,6 +743,18 @@ bool addon_register_algo_ops(napi_env env, napi_value exports) {
       FN_DESC("xxh128HashSecretAndSeedInt", xxh128_hash_secseed_int),
       FN_DESC("xxh128HashSecretAndSeedHex", xxh128_hash_secseed_hex),
       FN_DESC("xxh128HashSecretAndSeedBuf", xxh128_hash_secseed_buf),
+      FN_DESC("xxh128HashSliceInt", xxh128_hash_slice_int),
+      FN_DESC("xxh128HashSliceHex", xxh128_hash_slice_hex),
+      FN_DESC("xxh128HashSliceBuf", xxh128_hash_slice_buf),
+      FN_DESC("xxh128HashSeedSliceInt", xxh128_hash_seed_slice_int),
+      FN_DESC("xxh128HashSeedSliceHex", xxh128_hash_seed_slice_hex),
+      FN_DESC("xxh128HashSeedSliceBuf", xxh128_hash_seed_slice_buf),
+      FN_DESC("xxh128HashSecretSliceInt", xxh128_hash_secret_slice_int),
+      FN_DESC("xxh128HashSecretSliceHex", xxh128_hash_secret_slice_hex),
+      FN_DESC("xxh128HashSecretSliceBuf", xxh128_hash_secret_slice_buf),
+      FN_DESC("xxh128HashSecretAndSeedSliceInt", xxh128_hash_secseed_slice_int),
+      FN_DESC("xxh128HashSecretAndSeedSliceHex", xxh128_hash_secseed_slice_hex),
+      FN_DESC("xxh128HashSecretAndSeedSliceBuf", xxh128_hash_secseed_slice_buf),
       FN_DESC("xxh128StateDigestInt", xxh128_state_digest_int),
       FN_DESC("xxh128StateDigestHex", xxh128_state_digest_hex),
       FN_DESC("xxh128StateDigestBuf", xxh128_state_digest_buf)
