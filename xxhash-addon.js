@@ -28,23 +28,93 @@ const MAX_U32 = 0xffffffff;
 const MAX_U64 = 0xffffffffffffffffn;
 const MAX_SAFE_INT = Number.MAX_SAFE_INTEGER;
 
-const NATIVE_STRING_UTF8 =
-  binding.xxh32HashInt('\uD800') === binding.xxh32HashInt(Buffer.from('\uD800', 'utf8')) &&
-  binding.xxh32HashInt('\uD800x\uDFFF\0\uD83D\uDE80') ===
-    binding.xxh32HashInt(Buffer.from('\uD800x\uDFFF\0\uD83D\uDE80', 'utf8'));
+const STR_SCRATCH_INIT_CAP = 16384;
+const STR_SCRATCH_MAX_CAP = 524288;
+const strScratchToken = new ArrayBuffer(64);
+const strScratchLen = new Uint32Array(strScratchToken, 0, 1);
+let strScratchCap = STR_SCRATCH_INIT_CAP;
+let strScratch = Buffer.allocUnsafeSlow(strScratchCap);
+binding.bindStrScratch(strScratch, strScratchToken);
+
+const UTF8_PROBE_1 = '\uD800';
+const UTF8_PROBE_2 = '\uD800x\uDFFF\0\uD83D\uDE80';
+const UTF8_PROBE_EXP_1 = Buffer.from(UTF8_PROBE_1, 'utf8');
+const UTF8_PROBE_EXP_2 = Buffer.from(UTF8_PROBE_2, 'utf8');
+
+function probeUtf8Write() {
+  if (typeof strScratch.utf8Write !== 'function') return false;
+  const n1 = strScratch.utf8Write(UTF8_PROBE_1, 0, strScratchCap);
+  if (n1 !== UTF8_PROBE_EXP_1.length || !strScratch.subarray(0, n1).equals(UTF8_PROBE_EXP_1)) {
+    return false;
+  }
+  const n2 = strScratch.utf8Write(UTF8_PROBE_2, 0, strScratchCap);
+  return n2 === UTF8_PROBE_EXP_2.length && strScratch.subarray(0, n2).equals(UTF8_PROBE_EXP_2);
+}
+
+const USE_UTF8_WRITE = probeUtf8Write();
+const TEXT_ENCODER = USE_UTF8_WRITE ? null : new TextEncoder();
+
+function growStrScratch(byteLen) {
+  let nextCap = strScratchCap;
+  while (nextCap < byteLen && nextCap < STR_SCRATCH_MAX_CAP) {
+    nextCap <<= 1;
+  }
+  if (nextCap < byteLen) nextCap = byteLen;
+  strScratchCap = nextCap;
+  strScratch = Buffer.allocUnsafeSlow(nextCap);
+  binding.bindStrScratch(strScratch, strScratchToken);
+}
+
+function encodeString(str) {
+  const len = str.length;
+  if (len === 0) {
+    strScratchLen[0] = 0;
+    return strScratchToken;
+  }
+  const maxBytes = len * 3;
+  if (maxBytes > strScratchCap) {
+    if (maxBytes <= STR_SCRATCH_MAX_CAP) {
+      growStrScratch(maxBytes);
+    } else {
+      if (len > STR_SCRATCH_MAX_CAP) {
+        return Buffer.from(str, 'utf8');
+      }
+      const byteLen = Buffer.byteLength(str, 'utf8');
+      if (byteLen > STR_SCRATCH_MAX_CAP) {
+        return Buffer.from(str, 'utf8');
+      }
+      if (byteLen > strScratchCap) {
+        growStrScratch(byteLen);
+      }
+    }
+  }
+  if (USE_UTF8_WRITE) {
+    strScratchLen[0] = strScratch.utf8Write(str, 0, strScratchCap);
+    return strScratchToken;
+  }
+  const res = TEXT_ENCODER.encodeInto(str, strScratch);
+  if (res.read === len) {
+    strScratchLen[0] = res.written;
+    return strScratchToken;
+  }
+  return Buffer.from(str, 'utf8');
+}
 
 function normalizeInput(input) {
   if (ArrayBuffer.isView(input)) return input;
-  if (typeof input === 'string') return NATIVE_STRING_UTF8 ? input : Buffer.from(input, 'utf8');
+  if (typeof input === 'string') return encodeString(input);
   return isSharedArrayBuffer(input) ? new Uint8Array(input) : input;
 }
 
 function binaryByteLength(bin) {
-  if (ArrayBuffer.isView(bin) || isAnyArrayBuffer(bin)) {
+  if (ArrayBuffer.isView(bin)) {
     return bin.byteLength;
   }
-  if (typeof bin === 'string') {
-    return bin.length;
+  if (bin === strScratchToken) {
+    return strScratchLen[0];
+  }
+  if (isAnyArrayBuffer(bin)) {
+    return bin.byteLength;
   }
   return -1;
 }

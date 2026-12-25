@@ -38,119 +38,109 @@ static inline bool finalize_binary_ptr(napi_env env, void *raw, size_t byte_len,
   return false;
 }
 
-#define ADDON_STR_SCRATCH_INIT_CAP 16384u
-#define ADDON_STR_SCRATCH_KEEP_CAP 262144u
+typedef struct addon_str_scratch addon_str_scratch_t;
+typedef struct addon_instance addon_instance_t;
 
-typedef struct {
-  char *buf;
-  size_t cap;
-} addon_str_scratch_t;
+struct addon_str_scratch {
+  addon_str_scratch_t *next;
+  const uint8_t *token_ptr;
+  const uint8_t *buf_ptr;
+  size_t buf_cap;
+};
+
+struct addon_instance {
+  addon_str_scratch_t *head;
+};
+
+static addon_str_scratch_t *find_str_scratch(addon_instance_t *inst, const void *tok_raw) {
+  addon_str_scratch_t *cur;
+  for (cur = inst->head; cur != NULL; cur = cur->next) {
+    if (ADDON_LIKELY(cur->token_ptr == tok_raw)) {
+      return cur;
+    }
+  }
+  return NULL;
+}
 
 static void addon_finalize_instance(napi_env env, void *data, void *hint) {
-  addon_str_scratch_t *sc = (addon_str_scratch_t *)data;
+  addon_instance_t *inst = (addon_instance_t *)data;
+  addon_str_scratch_t *cur;
   (void)env;
   (void)hint;
-  if (sc != NULL) {
-    free(sc->buf);
-    free(sc);
+  if (inst == NULL) {
+    return;
   }
+  cur = inst->head;
+  while (cur != NULL) {
+    addon_str_scratch_t *next = cur->next;
+    free(cur);
+    cur = next;
+  }
+  free(inst);
 }
 
-bool addon_init_instance(napi_env env) {
-  addon_str_scratch_t *sc = (addon_str_scratch_t *)calloc(1u, sizeof(addon_str_scratch_t));
-  if (sc == NULL) {
-    return false;
-  }
-  if (napi_set_instance_data(env, sc, addon_finalize_instance, NULL) != napi_ok) {
-    free(sc);
-    return false;
-  }
-  return true;
-}
-
-static bool addon_extract_string(napi_env env, napi_value val,
-                                 const uint8_t **out_ptr, size_t *out_len) {
+static napi_value bind_str_scratch(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  addon_instance_t *inst = NULL;
+  bool is_buf = false;
+  void *buf_raw = NULL;
+  size_t buf_cap = 0;
+  bool is_ab = false;
+  void *tok_raw = NULL;
+  size_t tok_len = 0;
   addon_str_scratch_t *sc = NULL;
-  size_t written = 0;
 
-  if (ADDON_UNLIKELY(napi_get_instance_data(env, (void **)&sc) != napi_ok || sc == NULL)) {
-    napi_throw_error(env, NULL, "Internal string scratch state unavailable");
+  if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) != napi_ok || argc < 2u ||
+      napi_get_instance_data(env, (void **)&inst) != napi_ok || inst == NULL) {
+    napi_throw_type_error(env, NULL, "Invalid internal scratch binding");
+    return NULL;
+  }
+  if (napi_is_buffer(env, args[0], &is_buf) != napi_ok || !is_buf ||
+      napi_get_buffer_info(env, args[0], &buf_raw, &buf_cap) != napi_ok ||
+      buf_raw == NULL || buf_cap == 0u) {
+    napi_throw_type_error(env, NULL, "Invalid internal scratch buffer");
+    return NULL;
+  }
+  if (napi_is_arraybuffer(env, args[1], &is_ab) != napi_ok || !is_ab ||
+      napi_get_arraybuffer_info(env, args[1], &tok_raw, &tok_len) != napi_ok ||
+      tok_raw == NULL || tok_len < sizeof(uint32_t)) {
+    napi_throw_type_error(env, NULL, "Invalid internal scratch token");
+    return NULL;
+  }
+
+  sc = find_str_scratch(inst, tok_raw);
+  if (sc != NULL) {
+    sc->buf_ptr = (const uint8_t *)buf_raw;
+    sc->buf_cap = buf_cap;
+    return args[1];
+  }
+
+  sc = (addon_str_scratch_t *)calloc(1u, sizeof(addon_str_scratch_t));
+  if (sc == NULL) {
+    napi_throw_error(env, NULL, "Out of memory allocating internal scratch");
+    return NULL;
+  }
+  sc->token_ptr = (const uint8_t *)tok_raw;
+  sc->buf_ptr = (const uint8_t *)buf_raw;
+  sc->buf_cap = buf_cap;
+  sc->next = inst->head;
+  inst->head = sc;
+  return args[1];
+}
+
+bool addon_register_str_scratch(napi_env env, napi_value exports) {
+  static const napi_property_descriptor desc = {
+      "bindStrScratch", NULL, bind_str_scratch, NULL, NULL, NULL, napi_default, NULL};
+  addon_instance_t *inst = (addon_instance_t *)calloc(1u, sizeof(addon_instance_t));
+  if (inst == NULL) {
     return false;
   }
-
-  if (ADDON_UNLIKELY(sc->buf == NULL)) {
-    sc->buf = (char *)malloc(ADDON_STR_SCRATCH_INIT_CAP);
-    if (ADDON_UNLIKELY(sc->buf == NULL)) {
-      napi_throw_error(env, NULL, "Failed to allocate UTF-8 scratch buffer");
-      return false;
-    }
-    sc->cap = ADDON_STR_SCRATCH_INIT_CAP;
-  } else if (ADDON_UNLIKELY(sc->cap > ADDON_STR_SCRATCH_KEEP_CAP)) {
-    /* Release oversized spike allocation back to the initial L1-friendly capacity. */
-    char *shrunk = (char *)realloc(sc->buf, ADDON_STR_SCRATCH_INIT_CAP);
-    if (shrunk != NULL) {
-      sc->buf = shrunk;
-      sc->cap = ADDON_STR_SCRATCH_INIT_CAP;
-    }
-  }
-
-  if (ADDON_UNLIKELY(napi_get_value_string_utf8(env, val, sc->buf, sc->cap, &written) != napi_ok)) {
-    napi_throw_type_error(env, NULL, "Failed to encode UTF-8 string");
+  if (napi_set_instance_data(env, inst, addon_finalize_instance, NULL) != napi_ok) {
+    free(inst);
     return false;
   }
-
-  /*
-   * napi_get_value_string_utf8 writes at most cap - 1 bytes plus NUL and never
-   * splits a UTF-8 code point (max 4 bytes). If written + 4 < cap, the entire
-   * string was encoded without truncation in a single pass.
-   */
-  if (ADDON_LIKELY(written + 4u < sc->cap)) {
-    return finalize_binary_ptr(env, sc->buf, written, out_ptr, out_len);
-  }
-
-  {
-    size_t full_len = 0;
-    size_t need = 0;
-    size_t new_cap = 0;
-    char *grown = NULL;
-
-    if (ADDON_UNLIKELY(napi_get_value_string_utf8(env, val, NULL, 0u, &full_len) != napi_ok)) {
-      napi_throw_type_error(env, NULL, "Failed to measure UTF-8 string length");
-      return false;
-    }
-    if (full_len == written) {
-      return finalize_binary_ptr(env, sc->buf, written, out_ptr, out_len);
-    }
-    if (ADDON_UNLIKELY(full_len == (size_t)-1)) {
-      napi_throw_range_error(env, NULL, "UTF-8 string exceeds maximum addressable size");
-      return false;
-    }
-    need = full_len + 1u;
-    if (need <= ADDON_STR_SCRATCH_KEEP_CAP) {
-      new_cap = sc->cap;
-      while (new_cap < need && new_cap < ADDON_STR_SCRATCH_KEEP_CAP) {
-        new_cap <<= 1u;
-      }
-      if (new_cap < need) {
-        new_cap = need;
-      }
-    } else {
-      new_cap = need;
-    }
-    grown = (char *)realloc(sc->buf, new_cap);
-    if (ADDON_UNLIKELY(grown == NULL)) {
-      napi_throw_error(env, NULL, "Failed to grow UTF-8 scratch buffer");
-      return false;
-    }
-    sc->buf = grown;
-    sc->cap = new_cap;
-
-    if (ADDON_UNLIKELY(napi_get_value_string_utf8(env, val, sc->buf, sc->cap, &written) != napi_ok)) {
-      napi_throw_type_error(env, NULL, "Failed to encode UTF-8 string");
-      return false;
-    }
-    return finalize_binary_ptr(env, sc->buf, written, out_ptr, out_len);
-  }
+  return napi_define_properties(env, exports, 1u, &desc) == napi_ok;
 }
 
 static bool extract_binary_non_buffer(napi_env env, napi_value val,
@@ -186,9 +176,27 @@ static bool extract_binary_non_buffer(napi_env env, napi_value val,
 
 ADDON_NOINLINE bool addon_extract_binary_slow(napi_env env, napi_value val,
                                               const uint8_t **out_ptr, size_t *out_len) {
-  napi_valuetype vtype = napi_undefined;
-  if (napi_typeof(env, val, &vtype) == napi_ok && vtype == napi_string) {
-    return addon_extract_string(env, val, out_ptr, out_len);
+  bool ok = false;
+  void *raw = NULL;
+  size_t len = 0;
+  if (ADDON_LIKELY(napi_is_arraybuffer(env, val, &ok) == napi_ok && ok &&
+                   napi_get_arraybuffer_info(env, val, &raw, &len) == napi_ok)) {
+    if (ADDON_LIKELY(raw != NULL)) {
+      addon_instance_t *inst = NULL;
+      if (ADDON_LIKELY(napi_get_instance_data(env, (void **)&inst) == napi_ok && inst != NULL)) {
+        const addon_str_scratch_t *sc = find_str_scratch(inst, raw);
+        if (ADDON_LIKELY(sc != NULL)) {
+          uint32_t len32 = 0;
+          memcpy(&len32, sc->token_ptr, sizeof(len32));
+          if (ADDON_LIKELY((size_t)len32 <= sc->buf_cap)) {
+            return finalize_binary_ptr(env, (void *)sc->buf_ptr, (size_t)len32, out_ptr, out_len);
+          }
+          napi_throw_range_error(env, NULL, "Internal scratch slice length out of bounds");
+          return false;
+        }
+      }
+    }
+    return finalize_binary_ptr(env, raw, len, out_ptr, out_len);
   }
   return extract_binary_non_buffer(env, val, out_ptr, out_len);
 }
