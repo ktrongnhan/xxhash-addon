@@ -28,13 +28,16 @@ const MAX_U32 = 0xffffffff;
 const MAX_U64 = 0xffffffffffffffffn;
 const MAX_SAFE_INT = Number.MAX_SAFE_INTEGER;
 
-const STR_SCRATCH_INIT_CAP = 16384;
-const STR_SCRATCH_MAX_CAP = 524288;
+const STR_SCRATCH_CAP = 32768;
+const STR_SCRATCH_MAX_CHARS = (STR_SCRATCH_CAP / 3) | 0;
 const strScratchToken = new ArrayBuffer(64);
 const strScratchLen = new Uint32Array(strScratchToken, 0, 1);
-let strScratchCap = STR_SCRATCH_INIT_CAP;
-let strScratch = Buffer.allocUnsafeSlow(strScratchCap);
+const strScratch = Buffer.allocUnsafeSlow(STR_SCRATCH_CAP);
 binding.bindStrScratch(strScratch, strScratchToken);
+
+const strState32 = new ArrayBuffer(STATE_SIZE_32);
+const strState64 = new ArrayBuffer(STATE_SIZE_64);
+const strState3 = new ArrayBuffer(STATE_SIZE_3);
 
 const UTF8_PROBE_1 = '\uD800';
 const UTF8_PROBE_2 = '\uD800x\uDFFF\0\uD83D\uDE80';
@@ -43,53 +46,28 @@ const UTF8_PROBE_EXP_2 = Buffer.from(UTF8_PROBE_2, 'utf8');
 
 function probeUtf8Write() {
   if (typeof strScratch.utf8Write !== 'function') return false;
-  const n1 = strScratch.utf8Write(UTF8_PROBE_1, 0, strScratchCap);
+  const n1 = strScratch.utf8Write(UTF8_PROBE_1, 0, STR_SCRATCH_CAP);
   if (n1 !== UTF8_PROBE_EXP_1.length || !strScratch.subarray(0, n1).equals(UTF8_PROBE_EXP_1)) {
     return false;
   }
-  const n2 = strScratch.utf8Write(UTF8_PROBE_2, 0, strScratchCap);
+  const n2 = strScratch.utf8Write(UTF8_PROBE_2, 0, STR_SCRATCH_CAP);
   return n2 === UTF8_PROBE_EXP_2.length && strScratch.subarray(0, n2).equals(UTF8_PROBE_EXP_2);
 }
 
 const USE_UTF8_WRITE = probeUtf8Write();
 const TEXT_ENCODER = USE_UTF8_WRITE ? null : new TextEncoder();
 
-function growStrScratch(byteLen) {
-  let nextCap = strScratchCap;
-  while (nextCap < byteLen && nextCap < STR_SCRATCH_MAX_CAP) {
-    nextCap <<= 1;
-  }
-  if (nextCap < byteLen) nextCap = byteLen;
-  strScratchCap = nextCap;
-  strScratch = Buffer.allocUnsafeSlow(nextCap);
-  binding.bindStrScratch(strScratch, strScratchToken);
-}
-
-function encodeString(str) {
+function encodeShortString(str) {
   const len = str.length;
   if (len === 0) {
     strScratchLen[0] = 0;
     return strScratchToken;
   }
-  const maxBytes = len * 3;
-  if (maxBytes > strScratchCap) {
-    if (maxBytes <= STR_SCRATCH_MAX_CAP) {
-      growStrScratch(maxBytes);
-    } else {
-      if (len > STR_SCRATCH_MAX_CAP) {
-        return Buffer.from(str, 'utf8');
-      }
-      const byteLen = Buffer.byteLength(str, 'utf8');
-      if (byteLen > STR_SCRATCH_MAX_CAP) {
-        return Buffer.from(str, 'utf8');
-      }
-      if (byteLen > strScratchCap) {
-        growStrScratch(byteLen);
-      }
-    }
+  if (len > STR_SCRATCH_MAX_CHARS) {
+    return str;
   }
   if (USE_UTF8_WRITE) {
-    strScratchLen[0] = strScratch.utf8Write(str, 0, strScratchCap);
+    strScratchLen[0] = strScratch.utf8Write(str, 0, STR_SCRATCH_CAP);
     return strScratchToken;
   }
   const res = TEXT_ENCODER.encodeInto(str, strScratch);
@@ -100,9 +78,71 @@ function encodeString(str) {
   return Buffer.from(str, 'utf8');
 }
 
+function feedLongString(state, updateFn, str) {
+  const len = str.length;
+  let pos = 0;
+  while (pos < len) {
+    let end = pos + STR_SCRATCH_MAX_CHARS;
+    if (end >= len) {
+      end = len;
+    } else {
+      const c = str.charCodeAt(end - 1);
+      if (c >= 0xd800 && c <= 0xdbff) end--;
+    }
+    const slice = str.slice(pos, end);
+    if (USE_UTF8_WRITE) {
+      strScratchLen[0] = strScratch.utf8Write(slice, 0, STR_SCRATCH_CAP);
+      updateFn(state, strScratchToken);
+    } else {
+      const res = TEXT_ENCODER.encodeInto(slice, strScratch);
+      if (res.read === slice.length) {
+        strScratchLen[0] = res.written;
+        updateFn(state, strScratchToken);
+      } else {
+        updateFn(state, Buffer.from(slice, 'utf8'));
+      }
+    }
+    pos = end;
+  }
+}
+
+function feedLongString3(state, secret, str) {
+  const len = str.length;
+  let pos = 0;
+  while (pos < len) {
+    let end = pos + STR_SCRATCH_MAX_CHARS;
+    if (end >= len) {
+      end = len;
+    } else {
+      const c = str.charCodeAt(end - 1);
+      if (c >= 0xd800 && c <= 0xdbff) end--;
+    }
+    const slice = str.slice(pos, end);
+    let chunk;
+    if (USE_UTF8_WRITE) {
+      strScratchLen[0] = strScratch.utf8Write(slice, 0, STR_SCRATCH_CAP);
+      chunk = strScratchToken;
+    } else {
+      const res = TEXT_ENCODER.encodeInto(slice, strScratch);
+      if (res.read === slice.length) {
+        strScratchLen[0] = res.written;
+        chunk = strScratchToken;
+      } else {
+        chunk = Buffer.from(slice, 'utf8');
+      }
+    }
+    if (secret === null) {
+      xxh3StateUpdate(state, chunk);
+    } else {
+      xxh3StateUpdate(state, chunk, secret);
+    }
+    pos = end;
+  }
+}
+
 function normalizeInput(input) {
   if (ArrayBuffer.isView(input)) return input;
-  if (typeof input === 'string') return encodeString(input);
+  if (typeof input === 'string') return encodeShortString(input);
   return isSharedArrayBuffer(input) ? new Uint8Array(input) : input;
 }
 
@@ -415,7 +455,12 @@ class XXHash32 {
   }
 
   update(input) {
-    xxh32StateUpdate(this.#state, normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      feedLongString(this.#state, xxh32StateUpdate, bin);
+    } else {
+      xxh32StateUpdate(this.#state, bin);
+    }
     return this;
   }
 
@@ -450,16 +495,35 @@ class XXHash32 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(4);
-    xxh32HashBuf(normalizeInput(input), buf);
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh32StateReset(strState32, 0);
+      feedLongString(strState32, xxh32StateUpdate, bin);
+      xxh32StateDigestBuf(strState32, buf);
+    } else {
+      xxh32HashBuf(bin, buf);
+    }
     return buf;
   }
 
   static hashInt(input) {
-    return xxh32HashInt(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh32StateReset(strState32, 0);
+      feedLongString(strState32, xxh32StateUpdate, bin);
+      return xxh32StateDigestInt(strState32);
+    }
+    return xxh32HashInt(bin);
   }
 
   static hashHex(input) {
-    return xxh32HashHex(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh32StateReset(strState32, 0);
+      feedLongString(strState32, xxh32StateUpdate, bin);
+      return xxh32StateDigestHex(strState32);
+    }
+    return xxh32HashHex(bin);
   }
 
   static hashStream(stream) {
@@ -485,14 +549,33 @@ class XXHash32 {
       byteLength: 4,
       hash(input) {
         const buf = Buffer.allocUnsafe(4);
-        xxh32HashSeedBuf(normalizeInput(input), s, buf);
+        const bin = normalizeInput(input);
+        if (typeof bin === 'string') {
+          xxh32StateReset(strState32, s);
+          feedLongString(strState32, xxh32StateUpdate, bin);
+          xxh32StateDigestBuf(strState32, buf);
+        } else {
+          xxh32HashSeedBuf(bin, s, buf);
+        }
         return buf;
       },
       hashInt(input) {
-        return xxh32HashSeedInt(normalizeInput(input), s);
+        const bin = normalizeInput(input);
+        if (typeof bin === 'string') {
+          xxh32StateReset(strState32, s);
+          feedLongString(strState32, xxh32StateUpdate, bin);
+          return xxh32StateDigestInt(strState32);
+        }
+        return xxh32HashSeedInt(bin, s);
       },
       hashHex(input) {
-        return xxh32HashSeedHex(normalizeInput(input), s);
+        const bin = normalizeInput(input);
+        if (typeof bin === 'string') {
+          xxh32StateReset(strState32, s);
+          feedLongString(strState32, xxh32StateUpdate, bin);
+          return xxh32StateDigestHex(strState32);
+        }
+        return xxh32HashSeedHex(bin, s);
       },
       hashStream(stream) {
         return consumeStream(new XXHash32(s), stream).then((h) => h.digest());
@@ -556,7 +639,12 @@ class XXHash64 {
   }
 
   update(input) {
-    xxh64StateUpdate(this.#state, normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      feedLongString(this.#state, xxh64StateUpdate, bin);
+    } else {
+      xxh64StateUpdate(this.#state, bin);
+    }
     return this;
   }
 
@@ -591,16 +679,35 @@ class XXHash64 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(8);
-    xxh64HashBuf(normalizeInput(input), buf);
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh64StateReset(strState64, 0n);
+      feedLongString(strState64, xxh64StateUpdate, bin);
+      xxh64StateDigestBuf(strState64, buf);
+    } else {
+      xxh64HashBuf(bin, buf);
+    }
     return buf;
   }
 
   static hashInt(input) {
-    return xxh64HashInt(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh64StateReset(strState64, 0n);
+      feedLongString(strState64, xxh64StateUpdate, bin);
+      return xxh64StateDigestInt(strState64);
+    }
+    return xxh64HashInt(bin);
   }
 
   static hashHex(input) {
-    return xxh64HashHex(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh64StateReset(strState64, 0n);
+      feedLongString(strState64, xxh64StateUpdate, bin);
+      return xxh64StateDigestHex(strState64);
+    }
+    return xxh64HashHex(bin);
   }
 
   static hashStream(stream) {
@@ -626,14 +733,33 @@ class XXHash64 {
       byteLength: 8,
       hash(input) {
         const buf = Buffer.allocUnsafe(8);
-        xxh64HashSeedBuf(normalizeInput(input), s, buf);
+        const bin = normalizeInput(input);
+        if (typeof bin === 'string') {
+          xxh64StateReset(strState64, s);
+          feedLongString(strState64, xxh64StateUpdate, bin);
+          xxh64StateDigestBuf(strState64, buf);
+        } else {
+          xxh64HashSeedBuf(bin, s, buf);
+        }
         return buf;
       },
       hashInt(input) {
-        return xxh64HashSeedInt(normalizeInput(input), s);
+        const bin = normalizeInput(input);
+        if (typeof bin === 'string') {
+          xxh64StateReset(strState64, s);
+          feedLongString(strState64, xxh64StateUpdate, bin);
+          return xxh64StateDigestInt(strState64);
+        }
+        return xxh64HashSeedInt(bin, s);
       },
       hashHex(input) {
-        return xxh64HashSeedHex(normalizeInput(input), s);
+        const bin = normalizeInput(input);
+        if (typeof bin === 'string') {
+          xxh64StateReset(strState64, s);
+          feedLongString(strState64, xxh64StateUpdate, bin);
+          return xxh64StateDigestHex(strState64);
+        }
+        return xxh64HashSeedHex(bin, s);
       },
       hashStream(stream) {
         return consumeStream(new XXHash64(s), stream).then((h) => h.digest());
@@ -701,7 +827,8 @@ function initXXH3State(state, mode, seed, secret) {
 function makeXXH3WithSeed(
   Cls, width, seed,
   fnSeedInt, fnSeedHex, fnSeedBuf,
-  fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf
+  fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf,
+  fnStateInt, fnStateHex, fnStateBuf
 ) {
   let derivedSecret = null;
   function getDerived() {
@@ -714,7 +841,12 @@ function makeXXH3WithSeed(
   function hash(input) {
     const buf = Buffer.allocUnsafe(width);
     const bin = normalizeInput(input);
-    if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
+    if (typeof bin === 'string') {
+      const sec = getDerived();
+      xxh3StateResetSecretAndSeed(strState3, sec, seed);
+      feedLongString3(strState3, sec, bin);
+      fnStateBuf(strState3, buf, sec);
+    } else if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
       fnSecSeedBuf(bin, getDerived(), seed, buf);
     } else {
       fnSeedBuf(bin, seed, buf);
@@ -724,6 +856,12 @@ function makeXXH3WithSeed(
 
   function hashInt(input) {
     const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      const sec = getDerived();
+      xxh3StateResetSecretAndSeed(strState3, sec, seed);
+      feedLongString3(strState3, sec, bin);
+      return fnStateInt(strState3, sec);
+    }
     if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
       return fnSecSeedInt(bin, getDerived(), seed);
     }
@@ -732,6 +870,12 @@ function makeXXH3WithSeed(
 
   function hashHex(input) {
     const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      const sec = getDerived();
+      xxh3StateResetSecretAndSeed(strState3, sec, seed);
+      feedLongString3(strState3, sec, bin);
+      return fnStateHex(strState3, sec);
+    }
     if (binaryByteLength(bin) > XXH3_MIDSIZE_MAX) {
       return fnSecSeedHex(bin, getDerived(), seed);
     }
@@ -758,7 +902,11 @@ function makeXXH3WithSeed(
   };
 }
 
-function makeXXH3WithSecret(Cls, width, secretCopy, fnSecInt, fnSecHex, fnSecBuf) {
+function makeXXH3WithSecret(
+  Cls, width, secretCopy,
+  fnSecInt, fnSecHex, fnSecBuf,
+  fnStateInt, fnStateHex, fnStateBuf
+) {
   function createHasher() {
     const state = new ArrayBuffer(STATE_SIZE_3);
     xxh3StateResetSecret(state, secretCopy);
@@ -769,14 +917,33 @@ function makeXXH3WithSecret(Cls, width, secretCopy, fnSecInt, fnSecHex, fnSecBuf
     byteLength: width,
     hash(input) {
       const buf = Buffer.allocUnsafe(width);
-      fnSecBuf(normalizeInput(input), secretCopy, buf);
+      const bin = normalizeInput(input);
+      if (typeof bin === 'string') {
+        xxh3StateResetSecret(strState3, secretCopy);
+        feedLongString3(strState3, secretCopy, bin);
+        fnStateBuf(strState3, buf, secretCopy);
+      } else {
+        fnSecBuf(bin, secretCopy, buf);
+      }
       return buf;
     },
     hashInt(input) {
-      return fnSecInt(normalizeInput(input), secretCopy);
+      const bin = normalizeInput(input);
+      if (typeof bin === 'string') {
+        xxh3StateResetSecret(strState3, secretCopy);
+        feedLongString3(strState3, secretCopy, bin);
+        return fnStateInt(strState3, secretCopy);
+      }
+      return fnSecInt(bin, secretCopy);
     },
     hashHex(input) {
-      return fnSecHex(normalizeInput(input), secretCopy);
+      const bin = normalizeInput(input);
+      if (typeof bin === 'string') {
+        xxh3StateResetSecret(strState3, secretCopy);
+        feedLongString3(strState3, secretCopy, bin);
+        return fnStateHex(strState3, secretCopy);
+      }
+      return fnSecHex(bin, secretCopy);
     },
     hashStream(stream) {
       return consumeStream(createHasher(), stream).then((h) => h.digest());
@@ -791,7 +958,11 @@ function makeXXH3WithSecret(Cls, width, secretCopy, fnSecInt, fnSecHex, fnSecBuf
   };
 }
 
-function makeXXH3WithSecretAndSeed(Cls, width, secretCopy, seed, fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf) {
+function makeXXH3WithSecretAndSeed(
+  Cls, width, secretCopy, seed,
+  fnSecSeedInt, fnSecSeedHex, fnSecSeedBuf,
+  fnStateInt, fnStateHex, fnStateBuf
+) {
   function createHasher() {
     const state = new ArrayBuffer(STATE_SIZE_3);
     xxh3StateResetSecretAndSeed(state, secretCopy, seed);
@@ -802,14 +973,33 @@ function makeXXH3WithSecretAndSeed(Cls, width, secretCopy, seed, fnSecSeedInt, f
     byteLength: width,
     hash(input) {
       const buf = Buffer.allocUnsafe(width);
-      fnSecSeedBuf(normalizeInput(input), secretCopy, seed, buf);
+      const bin = normalizeInput(input);
+      if (typeof bin === 'string') {
+        xxh3StateResetSecretAndSeed(strState3, secretCopy, seed);
+        feedLongString3(strState3, secretCopy, bin);
+        fnStateBuf(strState3, buf, secretCopy);
+      } else {
+        fnSecSeedBuf(bin, secretCopy, seed, buf);
+      }
       return buf;
     },
     hashInt(input) {
-      return fnSecSeedInt(normalizeInput(input), secretCopy, seed);
+      const bin = normalizeInput(input);
+      if (typeof bin === 'string') {
+        xxh3StateResetSecretAndSeed(strState3, secretCopy, seed);
+        feedLongString3(strState3, secretCopy, bin);
+        return fnStateInt(strState3, secretCopy);
+      }
+      return fnSecSeedInt(bin, secretCopy, seed);
     },
     hashHex(input) {
-      return fnSecSeedHex(normalizeInput(input), secretCopy, seed);
+      const bin = normalizeInput(input);
+      if (typeof bin === 'string') {
+        xxh3StateResetSecretAndSeed(strState3, secretCopy, seed);
+        feedLongString3(strState3, secretCopy, bin);
+        return fnStateHex(strState3, secretCopy);
+      }
+      return fnSecSeedHex(bin, secretCopy, seed);
     },
     hashStream(stream) {
       return consumeStream(createHasher(), stream).then((h) => h.digest());
@@ -857,7 +1047,9 @@ class XXHash3 {
 
   update(input) {
     const bin = normalizeInput(input);
-    if (this.#secret === null) {
+    if (typeof bin === 'string') {
+      feedLongString3(this.#state, this.#secret, bin);
+    } else if (this.#secret === null) {
       xxh3StateUpdate(this.#state, bin);
     } else {
       xxh3StateUpdate(this.#state, bin, this.#secret);
@@ -908,16 +1100,35 @@ class XXHash3 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(8);
-    xxh3HashBuf(normalizeInput(input), buf);
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh3StateReset(strState3);
+      feedLongString3(strState3, null, bin);
+      xxh3StateDigestBuf(strState3, buf);
+    } else {
+      xxh3HashBuf(bin, buf);
+    }
     return buf;
   }
 
   static hashInt(input) {
-    return xxh3HashInt(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh3StateReset(strState3);
+      feedLongString3(strState3, null, bin);
+      return xxh3StateDigestInt(strState3);
+    }
+    return xxh3HashInt(bin);
   }
 
   static hashHex(input) {
-    return xxh3HashHex(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh3StateReset(strState3);
+      feedLongString3(strState3, null, bin);
+      return xxh3StateDigestHex(strState3);
+    }
+    return xxh3HashHex(bin);
   }
 
   static hashStream(stream) {
@@ -942,7 +1153,8 @@ class XXHash3 {
     return makeXXH3WithSeed(
       XXHash3, 8, s,
       xxh3HashSeedInt, xxh3HashSeedHex, xxh3HashSeedBuf,
-      xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf
+      xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf,
+      xxh3StateDigestInt, xxh3StateDigestHex, xxh3StateDigestBuf
     );
   }
 
@@ -950,7 +1162,8 @@ class XXHash3 {
     const secretCopy = copySecret(secret);
     return makeXXH3WithSecret(
       XXHash3, 8, secretCopy,
-      xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf
+      xxh3HashSecretInt, xxh3HashSecretHex, xxh3HashSecretBuf,
+      xxh3StateDigestInt, xxh3StateDigestHex, xxh3StateDigestBuf
     );
   }
 
@@ -959,7 +1172,8 @@ class XXHash3 {
     const s = parseSeed64(seed);
     return makeXXH3WithSecretAndSeed(
       XXHash3, 8, secretCopy, s,
-      xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf
+      xxh3HashSecretAndSeedInt, xxh3HashSecretAndSeedHex, xxh3HashSecretAndSeedBuf,
+      xxh3StateDigestInt, xxh3StateDigestHex, xxh3StateDigestBuf
     );
   }
 }
@@ -1010,7 +1224,9 @@ class XXHash128 {
 
   update(input) {
     const bin = normalizeInput(input);
-    if (this.#secret === null) {
+    if (typeof bin === 'string') {
+      feedLongString3(this.#state, this.#secret, bin);
+    } else if (this.#secret === null) {
       xxh3StateUpdate(this.#state, bin);
     } else {
       xxh3StateUpdate(this.#state, bin, this.#secret);
@@ -1061,16 +1277,35 @@ class XXHash128 {
 
   static hash(input) {
     const buf = Buffer.allocUnsafe(16);
-    xxh128HashBuf(normalizeInput(input), buf);
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh3StateReset(strState3);
+      feedLongString3(strState3, null, bin);
+      xxh128StateDigestBuf(strState3, buf);
+    } else {
+      xxh128HashBuf(bin, buf);
+    }
     return buf;
   }
 
   static hashInt(input) {
-    return xxh128HashInt(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh3StateReset(strState3);
+      feedLongString3(strState3, null, bin);
+      return xxh128StateDigestInt(strState3);
+    }
+    return xxh128HashInt(bin);
   }
 
   static hashHex(input) {
-    return xxh128HashHex(normalizeInput(input));
+    const bin = normalizeInput(input);
+    if (typeof bin === 'string') {
+      xxh3StateReset(strState3);
+      feedLongString3(strState3, null, bin);
+      return xxh128StateDigestHex(strState3);
+    }
+    return xxh128HashHex(bin);
   }
 
   static hashStream(stream) {
@@ -1095,7 +1330,8 @@ class XXHash128 {
     return makeXXH3WithSeed(
       XXHash128, 16, s,
       xxh128HashSeedInt, xxh128HashSeedHex, xxh128HashSeedBuf,
-      xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf
+      xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf,
+      xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
     );
   }
 
@@ -1103,7 +1339,8 @@ class XXHash128 {
     const secretCopy = copySecret(secret);
     return makeXXH3WithSecret(
       XXHash128, 16, secretCopy,
-      xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf
+      xxh128HashSecretInt, xxh128HashSecretHex, xxh128HashSecretBuf,
+      xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
     );
   }
 
@@ -1112,7 +1349,8 @@ class XXHash128 {
     const s = parseSeed64(seed);
     return makeXXH3WithSecretAndSeed(
       XXHash128, 16, secretCopy, s,
-      xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf
+      xxh128HashSecretAndSeedInt, xxh128HashSecretAndSeedHex, xxh128HashSecretAndSeedBuf,
+      xxh128StateDigestInt, xxh128StateDigestHex, xxh128StateDigestBuf
     );
   }
 }
