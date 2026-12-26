@@ -53,13 +53,13 @@ CommonJS works out of the box too: `const { XXHash32, XXHash64, XXHash3, XXHash1
 ## Benchmarks
 
 <!-- BENCHMARK_RESULTS_START -->
-> Compiled consistently with Clang across all 8 prebuilt platforms (Node 24 LTS headline; median of 7 interleaved rounds with GC barriers; `⚠` marks cells with IQR > 8%). Baselines: published `xxhash-addon@2.1.2` and built-in `zlib.crc32`. All inputs use deterministic distinct-key corpora and a 32 MB distinct-chunk streaming slab (no single-buffer L1 replay).
+> Compiled consistently with Clang across all 8 prebuilt platforms (Node 24 LTS headline; median of 7 interleaved rounds with GC barriers; `⚠` marks cells with IQR > 8%). Baselines: published `xxhash-addon@2.2.0` and built-in `zlib.crc32`. All inputs use deterministic distinct-key corpora and a 32 MB distinct-chunk streaming slab (no single-buffer L1 replay).
 
 ![32 MB Distinct-Chunk Streaming Throughput (Node 24 LTS)](https://raw.githubusercontent.com/ktrongnhan/xxhash-addon/master/assets/benchmark-streaming.svg)
 
 ![Mixed Real-World Keys Latency (Node 24 LTS)](https://raw.githubusercontent.com/ktrongnhan/xxhash-addon/master/assets/benchmark-latency.svg)
 
-*Generated at 2026-12-12T14:38:02.193Z with xxHash v0.8.4 · Full 39-cell reports (all 4 algorithms × 8 platforms × Node 18–26) are published in [GitHub Actions Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml).*
+*Generated at 2026-12-26T06:32:59.532Z with xxHash v0.8.4 · Full 39-cell reports (all 4 algorithms × 8 platforms × Node 18–26) are published in [GitHub Actions Benchmarks](https://github.com/ktrongnhan/xxhash-addon/actions/workflows/benchmark.yml).*
 
 <!-- BENCHMARK_RESULTS_END -->
 
