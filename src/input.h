@@ -93,6 +93,9 @@ static inline bool addon_extract_u64_seed(napi_env env, napi_value val, uint64_t
   return true;
 }
 
+/* Per-environment scratch registration from src/input.c */
+bool addon_register_str_scratch(napi_env env, napi_value exports);
+
 /* Export registration from src/algo_ops.c */
 bool addon_register_algo_ops(napi_env env, napi_value exports);
 

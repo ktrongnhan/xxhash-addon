@@ -1,4 +1,6 @@
 ## Unreleased
+### Performance
+- Eliminate per-call `Buffer.from(input, 'utf8')` heap allocations on all one-shot and streaming UTF-8 string paths via a single fixed `32 KiB` per-isolate reusable scratch buffer (streaming longer strings in surrogate-safe chunks with zero allocation at any string length), written through conformance-verified `Buffer.prototype.utf8Write` (inheriting Node 26 `simdutf` acceleration for both Latin-1 and UTF-16) or `TextEncoder.encodeInto` (Bun/Deno) and passed directly to native code without `subarray()` allocations or changes to binary hot paths.
 
 ## v2.2.0
 ### Performance
